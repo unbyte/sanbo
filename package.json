@@ -10,6 +10,7 @@
     "fix": "biome check --write",
     "test": "vitest run",
     "test:update": "vitest run --update",
+    "bench": "pnpm --filter sanbo build && vitest bench --run --disableConsoleIntercept && node packages/sanbo/benches/capacity.mjs",
     "cov": "vitest run --coverage"
   },
   "devDependencies": {
