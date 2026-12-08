@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module'
 import { MessageChannel, type Transferable } from 'node:worker_threads'
-import { kTransferable, kValue, Tinypool } from 'tinypool'
+import { kTransferable, kValue, Tinypool, type TinypoolWorker } from 'tinypool'
 import { SandboxError } from './error'
 import { serveHost } from './host'
 import { resolveOptions, type SandboxOptions } from './options'
@@ -73,22 +73,37 @@ export function createSandbox(options: SandboxOptions = {}): Sandbox {
     maxThreads: limits.maxWorkers,
     maxQueue: 0,
   })
+  const restarting = new Set<TinypoolWorker>()
   let active = 0
   let drained: (() => void) | undefined
   let closing: Promise<void> | undefined
+
+  function stop(controller: AbortController, reason: SandboxError) {
+    if (controller.signal.aborted) return
+    const before = new Set(pool.threads)
+    controller.abort(reason)
+    // Tinypool replaces an aborted worker synchronously. Its slot accepts tasks after
+    // the new thread sends its ready message.
+    for (const worker of pool.threads) {
+      if (before.has(worker)) continue
+      restarting.add(worker)
+      worker.once('message', () => restarting.delete(worker))
+      worker.once('exit', () => restarting.delete(worker))
+    }
+  }
 
   return {
     async run<Result>({ source, input, host, signal }: RunOptions) {
       if (closing) throw new SandboxError('CLOSED', 'Sandbox is closed')
       if (signal?.aborted) throw new SandboxError('CANCELLED', 'Invocation was cancelled')
-      if (active >= limits.maxWorkers)
+      if (active + restarting.size >= limits.maxWorkers)
         throw new SandboxError('CAPACITY', 'All sandbox workers are busy')
       active++
       const controller = new AbortController()
       const cancel = () =>
-        controller.abort(new SandboxError('CANCELLED', 'Invocation was cancelled'))
+        stop(controller, new SandboxError('CANCELLED', 'Invocation was cancelled'))
       const timeout = () =>
-        controller.abort(new SandboxError('TIMEOUT', 'Invocation exceeded its wall-clock deadline'))
+        stop(controller, new SandboxError('TIMEOUT', 'Invocation exceeded its wall-clock deadline'))
       const deadline = performance.now() + limits.timeoutMs
       const timer = setTimeout(timeout, limits.timeoutMs)
       signal?.addEventListener('abort', cancel, { once: true })

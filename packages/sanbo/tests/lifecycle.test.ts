@@ -54,6 +54,12 @@ it('cancels before dispatch and replaces a running worker after cancellation', a
   controller.abort()
   await expect(running).rejects.toMatchObject({ code: 'CANCELLED' })
   expect(signal.aborted).toBe(true)
+  const retry = new AbortController()
+  const next = sandbox.run({ source: 'export default () => 42', signal: retry.signal })
+  retry.abort()
+  await expect(next).rejects.toMatchObject({
+    code: expect.stringMatching(/^(CAPACITY|CANCELLED)$/),
+  })
   await expect
     .poll(async () => {
       try {
