@@ -3,6 +3,9 @@
   "version": "0.0.1",
   "type": "module",
   "main": "src/index.ts",
+  "engines": {
+    "node": ">=22.13.0"
+  },
   "files": [
     "lib"
   ],
@@ -33,5 +36,9 @@
         }
       }
     }
+  },
+  "dependencies": {
+    "quickjs-wasi": "3.6.3",
+    "tinypool": "2.2.0"
   }
 }

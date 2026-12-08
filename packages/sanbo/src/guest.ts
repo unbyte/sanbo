@@ -1,0 +1,105 @@
+import { readFile } from 'node:fs/promises'
+import { createRequire, stripTypeScriptTypes } from 'node:module'
+import { EvalFlags, type JSValueHandle, QuickJS } from 'quickjs-wasi'
+import { SandboxError } from './error'
+import type { SandboxOptions } from './options'
+
+const wasm = readFile(createRequire(import.meta.url).resolve('quickjs-wasi/quickjs.wasm')).then(
+  (bytes) => WebAssembly.compile(bytes),
+)
+
+export async function createGuest(options: Required<SandboxOptions>, interrupt: () => boolean) {
+  return QuickJS.create({
+    wasm: await wasm,
+    interruptHandler: interrupt,
+    memoryLimit: options.memoryLimitBytes,
+    maxStackSize: options.maxStackBytes,
+  })
+}
+
+// Capture intrinsics before the module can replace globals or install prototype accessors.
+const setupSource = `(() => {
+  const getter = (prototype, key) => Object.getOwnPropertyDescriptor(prototype, key).get
+  const slice = Function.prototype.call.bind(String.prototype.slice)
+  const stack = Function.prototype.call.bind(getter(Error.prototype, 'stack'))
+  const descriptor = Object.getOwnPropertyDescriptor
+  return {
+    host: Object.create(null),
+    objectPrototype: Object.prototype,
+    byteViewLength: getter(Object.getPrototypeOf(Uint8Array.prototype), 'byteLength'),
+    bufferLength: getter(ArrayBuffer.prototype, 'byteLength'),
+    bind: (dispatch, index) => async (...args) => dispatch(index, args),
+    invoke: async (entry, input, host) => entry(input, host),
+    describe: (error, isError) => {
+      if (typeof error === 'string') return [slice(error, 0, 1024), '']
+      if (!isError) return ['Guest threw a value', '']
+      const message = descriptor(error, 'message')?.value
+      return [typeof message === 'string' ? slice(message, 0, 1024) : 'Guest error',
+        slice(stack(error) ?? '', 0, 8192)]
+    },
+  }
+})()`
+
+let setupBytecode: Uint8Array | undefined
+
+export function initializeGuest(vm: QuickJS) {
+  setupBytecode ??= vm.compile(setupSource, 'sanbo-setup.js')
+  return vm.evalBytecode(setupBytecode)
+}
+
+// Each worker loads one engine and one strip transform for the lifetime of this cache.
+const modules = new Map<string, Uint8Array>()
+let cacheBytes = 0
+const maxCacheBytes = 4 * 1024 * 1024
+
+export function compileModule(vm: QuickJS, source: string) {
+  const hit = modules.get(source)
+  if (hit) {
+    modules.delete(source)
+    modules.set(source, hit)
+    return hit
+  }
+
+  let bytecode: Uint8Array
+  try {
+    bytecode = vm.compile(stripTypeScriptTypes(source), 'guest.ts', EvalFlags.TYPE_MODULE)
+  } catch (error) {
+    const message = error instanceof Error ? error.message.slice(0, 1024) : 'Invalid source'
+    if (/InternalError: (out of memory|stack overflow)/.test(message)) {
+      throw new SandboxError('RESOURCE_LIMIT', message)
+    }
+    throw new SandboxError('SOURCE', message)
+  }
+  const size = Buffer.byteLength(source) + bytecode.byteLength
+  if (size <= maxCacheBytes) {
+    modules.set(source, bytecode)
+    cacheBytes += size
+    for (const [key, bytes] of modules) {
+      if (cacheBytes <= maxCacheBytes && modules.size <= 128) break
+      modules.delete(key)
+      cacheBytes -= Buffer.byteLength(key) + bytes.byteLength
+    }
+  }
+  return bytecode
+}
+
+export function guestException(vm: QuickJS, setup: JSValueHandle, reason: JSValueHandle) {
+  return vm.withScope(() => {
+    const details = vm.callFunction(
+      setup.getProp('describe'),
+      vm.undefined,
+      reason,
+      reason.isError ? vm.true : vm.false,
+    )
+    const message = details.getProp('0').toString()
+    const frames = details
+      .getProp('1')
+      .toString()
+      .split('\n')
+      .filter((line) => /guest\.ts:\d+/.test(line))
+    const resource = reason.isError && /^(out of memory|stack overflow)$/.test(message)
+    const error = new SandboxError(resource ? 'RESOURCE_LIMIT' : 'EXECUTION', message)
+    error.stack = [`${error.name}: ${message}`, ...frames].join('\n')
+    return error
+  })
+}

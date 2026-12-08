@@ -1,3 +1,171 @@
-export function hello() {
-  return 'Hello, world!'
+import { createRequire } from 'node:module'
+import { MessageChannel, type Transferable } from 'node:worker_threads'
+import { kTransferable, kValue, Tinypool } from 'tinypool'
+import { SandboxError } from './error'
+import { serveHost } from './host'
+import { resolveOptions, type SandboxOptions } from './options'
+import type { Invocation, Outcome } from './protocol'
+import { copyValue, type SandboxValue } from './value'
+
+export { SandboxError, type SandboxErrorCode } from './error'
+export type { SandboxOptions } from './options'
+export type { SandboxValue } from './value'
+
+/** Appended to each host handler's guest-supplied arguments. */
+export interface HostContext {
+  /** Aborts when the invocation ends. Pass this signal to cancellable host I/O. */
+  readonly signal: AbortSignal
+}
+
+/** Type a host handler's guest arguments as a tuple, for example `HostFunction<[sku: string]>`. */
+export type HostFunction<Args extends unknown[]> = (...args: [...Args, HostContext]) => unknown
+
+/** One call to a self-contained JavaScript or erasable TypeScript module. */
+export interface RunOptions {
+  /** Module source with a callable default export accepting `(input, host)`. */
+  source: string
+  /** Copied into the guest before the function runs. Omission passes `undefined`. */
+  input?: unknown
+  /** Per-call handlers. The guest sees async functions and the host receives a final context argument. */
+  // biome-ignore lint/suspicious/noExplicitAny: each handler accepts its own guest argument list
+  host?: Record<string, (...args: any[]) => unknown>
+  /** Stops the guest and signals any outstanding host work. */
+  signal?: AbortSignal
+}
+
+/** A reusable worker pool. Each accepted call starts with a fresh guest VM. */
+export interface Sandbox {
+  /**
+   * Call the default export and await its copied result. A supplied result type describes
+   * the caller's expectation. Validate the returned data when a runtime guarantee is needed.
+   */
+  run<Result = SandboxValue>(options: RunOptions): Promise<Result>
+  /** Stop accepting calls, wait for accepted calls within their deadlines, and release the workers. */
+  close(): Promise<void>
+}
+
+/**
+ * Create a Node.js sandbox for repeated function calls.
+ *
+ * @example
+ * const sandbox = createSandbox({ maxWorkers: 2 })
+ * try {
+ *   const total = await sandbox.run<number>({
+ *     source: 'export default (item: { price: number }) => item.price * 2',
+ *     input: { price: 125 },
+ *   })
+ * } finally {
+ *   await sandbox.close()
+ * }
+ */
+export function createSandbox(options: SandboxOptions = {}): Sandbox {
+  const limits = resolveOptions(options)
+  const fromSource = import.meta.url.endsWith('.ts')
+  const pool = new Tinypool({
+    filename: new URL(fromSource ? './worker.ts' : './worker.mjs', import.meta.url),
+    execArgv: fromSource ? ['--import', createRequire(import.meta.url).resolve('tsx')] : [],
+    runtime: 'worker_threads',
+    concurrentTasksPerWorker: 1,
+    minThreads: limits.maxWorkers,
+    maxThreads: limits.maxWorkers,
+    maxQueue: 0,
+  })
+  let active = 0
+  let drained: (() => void) | undefined
+  let closing: Promise<void> | undefined
+
+  return {
+    async run<Result>({ source, input, host, signal }: RunOptions) {
+      if (closing) throw new SandboxError('CLOSED', 'Sandbox is closed')
+      if (signal?.aborted) throw new SandboxError('CANCELLED', 'Invocation was cancelled')
+      if (active >= limits.maxWorkers)
+        throw new SandboxError('CAPACITY', 'All sandbox workers are busy')
+      active++
+      const controller = new AbortController()
+      const cancel = () =>
+        controller.abort(new SandboxError('CANCELLED', 'Invocation was cancelled'))
+      const timeout = () =>
+        controller.abort(new SandboxError('TIMEOUT', 'Invocation exceeded its wall-clock deadline'))
+      const deadline = performance.now() + limits.timeoutMs
+      const timer = setTimeout(timeout, limits.timeoutMs)
+      signal?.addEventListener('abort', cancel, { once: true })
+      const finished = new AbortController()
+      let channel: MessageChannel | undefined
+
+      try {
+        if (typeof source !== 'string')
+          throw new SandboxError('SOURCE', 'Expected module source text')
+        if (Buffer.byteLength(source) > limits.maxSourceBytes) {
+          throw new SandboxError('RESOURCE_LIMIT', 'Module exceeds the source size limit')
+        }
+        const { value, buffers } = copyValue(input, limits.maxValueBytes, 'input')
+        const bindings = Object.entries(host ?? {})
+        const transferList: Transferable[] = [...buffers]
+        if (bindings.length) {
+          if (bindings.some(([, handler]) => typeof handler !== 'function')) {
+            throw new SandboxError('ENTRY_POINT', 'Each host binding must be a function')
+          }
+          channel = new MessageChannel()
+          serveHost(
+            channel.port1,
+            bindings.map(([, handler]) => handler),
+            AbortSignal.any([controller.signal, finished.signal]),
+            limits.maxValueBytes,
+          )
+          transferList.push(channel.port2)
+        }
+        const task: Invocation = {
+          source,
+          input: value,
+          names: bindings.map(([name]) => name),
+          limits,
+          port: channel?.port2,
+        }
+        if (performance.now() >= deadline) timeout()
+        controller.signal.throwIfAborted()
+        const payload = transferList.length
+          ? Tinypool.move({ [kTransferable]: transferList, [kValue]: task })
+          : task
+        const outcome: Outcome = await pool.run(payload, { signal: controller.signal })
+        if (performance.now() >= deadline) timeout()
+        controller.signal.throwIfAborted()
+        if (!outcome.ok) {
+          const error = new SandboxError(outcome.code, outcome.message)
+          if (outcome.stack) error.stack = `${error.name}: ${error.message}\n${outcome.stack}`
+          throw error
+        }
+        return outcome.value as Result
+      } catch (error) {
+        controller.signal.throwIfAborted()
+        if (error instanceof SandboxError) throw error
+        if (
+          error instanceof Error &&
+          error.message === 'No task queue available and all Workers are busy'
+        ) {
+          throw new SandboxError('CAPACITY', 'All sandbox workers are busy')
+        }
+        throw new SandboxError(
+          'EXECUTION',
+          error instanceof Error ? error.message : 'Worker failed',
+        )
+      } finally {
+        clearTimeout(timer)
+        signal?.removeEventListener('abort', cancel)
+        channel?.port1.close()
+        channel?.port2.close()
+        finished.abort()
+        if (--active === 0) drained?.()
+      }
+    },
+    close() {
+      closing ??= (
+        active
+          ? new Promise<void>((resolve) => {
+              drained = resolve
+            })
+          : Promise.resolve()
+      ).then(() => pool.destroy())
+      return closing
+    },
+  }
 }
