@@ -3,7 +3,7 @@ import { MAX_STACK_SIZE } from 'quickjs-wasi'
 
 /** Pool capacity and per-invocation limits. Sizes are in bytes and times are in milliseconds. */
 export interface SandboxOptions {
-  /** Maximum concurrent calls. A full pool rejects immediately. Defaults to at most four CPUs. */
+  /** Maximum concurrent calls. Busy or restarting workers occupy a slot. Defaults to at most four CPUs. */
   maxWorkers?: number
   /** Total time from admission, including worker startup and host I/O. Defaults to 10 seconds. */
   timeoutMs?: number

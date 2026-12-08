@@ -26,6 +26,9 @@ const setupSource = `(() => {
   return {
     host: Object.create(null),
     objectPrototype: Object.prototype,
+    rangeError: RangeError.prototype,
+    internalError: InternalError.prototype,
+    ownKeys: Reflect.ownKeys,
     byteViewLength: getter(Object.getPrototypeOf(Uint8Array.prototype), 'byteLength'),
     bufferLength: getter(ArrayBuffer.prototype, 'byteLength'),
     bind: (dispatch, index) => async (...args) => dispatch(index, args),
@@ -97,7 +100,11 @@ export function guestException(vm: QuickJS, setup: JSValueHandle, reason: JSValu
       .toString()
       .split('\n')
       .filter((line) => /guest\.ts:\d+/.test(line))
-    const resource = reason.isError && /^(out of memory|stack overflow)$/.test(message)
+    const prototype = reason.isError ? reason.getPrototypeOf().identity : undefined
+    const resource =
+      (message === 'out of memory' && prototype === setup.getProp('internalError').identity) ||
+      (message === 'Maximum call stack size exceeded' &&
+        prototype === setup.getProp('rangeError').identity)
     const error = new SandboxError(resource ? 'RESOURCE_LIMIT' : 'EXECUTION', message)
     error.stack = [`${error.name}: ${message}`, ...frames].join('\n')
     return error

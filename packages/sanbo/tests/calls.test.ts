@@ -32,7 +32,7 @@ describe('sandbox calls', () => {
   it('starts each call with fresh globals, bindings, and module state', async () => {
     const source = `
       let called = 0
-      export default (input, host) => [++called, globalThis.seen ??= 1, input, Object.keys(host),
+      export default (input, host) => [++called, globalThis.seen = (globalThis.seen ?? 0) + 1, input, Object.keys(host),
         typeof process, typeof require, typeof fetch]
     `
     for (let i = 0; i < 3; i++) {

@@ -11,13 +11,15 @@ export default async function execute({ source, input, names, limits, port }: In
   let cpuRemaining = limits.cpuTimeoutMs
   let cpuDeadline = Infinity
   let failure: SandboxError | undefined
-  const interrupted = () => performance.now() >= cpuDeadline || failure !== undefined
+  function interrupted() {
+    if (!failure && performance.now() >= cpuDeadline) {
+      failure = new SandboxError('CPU_TIMEOUT', 'Guest execution exceeded its CPU time limit')
+    }
+    return failure !== undefined
+  }
 
   function checkExecution() {
-    if (failure) throw failure
-    if (performance.now() >= cpuDeadline) {
-      throw new SandboxError('CPU_TIMEOUT', 'Guest execution exceeded its CPU time limit')
-    }
+    if (interrupted()) throw failure
   }
 
   try {
@@ -64,9 +66,15 @@ export default async function execute({ source, input, names, limits, port }: In
 
     async function settle(promise: JSValueHandle): Promise<JSValueHandle> {
       while (promise.isPromise && promise.promiseState === 0) {
-        vm.executePendingJobs()
         checkExecution()
-        if (promise.promiseState !== 0) break
+        // The bulk job runner also drains jobs queued after settlement. Step one job at a
+        // time so settlement and the CPU budget are observed between promise reactions.
+        const engine = vm._getExports()
+        if (engine.qjs_is_job_pending()) {
+          if (engine.qjs_execute_pending_job() < 0)
+            throw guestException(vm, setup, vm.getException())
+          continue
+        }
 
         // The wall timer stays on the host, including when a promise never becomes runnable.
         cpuRemaining = cpuDeadline - performance.now()
@@ -90,6 +98,9 @@ export default async function execute({ source, input, names, limits, port }: In
       }
       checkExecution()
       const result = await vm.resolvePromise(promise)
+      if (pending.size > 0) {
+        throw new SandboxError('HOST_CALL_LIFECYCLE', 'Guest finished with outstanding host calls')
+      }
       if ('error' in result) throw guestException(vm, setup, result.error)
       return result.value
     }
@@ -108,29 +119,13 @@ export default async function execute({ source, input, names, limits, port }: In
         host,
       ),
     )
-    if (pending.size > 0) {
-      throw new SandboxError('HOST_CALL_LIFECYCLE', 'Guest finished with outstanding host calls')
-    }
     const { value, buffers } = readGuestValue(vm, setup, result, limits.maxValueBytes, 'result')
     checkExecution()
     const outcome: Outcome = { ok: true, value }
     return buffers.length ? Tinypool.move({ [kTransferable]: buffers, [kValue]: outcome }) : outcome
   } catch (error) {
-    let cause: SandboxError
-    try {
-      checkExecution()
-      if (error instanceof SandboxError) cause = error
-      else if (
-        error instanceof Error &&
-        /out of memory|stack overflow|wasm_malloc failed/i.test(error.message)
-      ) {
-        cause = new SandboxError('RESOURCE_LIMIT', 'Guest exhausted its heap or stack')
-      } else {
-        cause = new SandboxError('EXECUTION', 'Guest execution failed')
-      }
-    } catch (limit) {
-      cause = limit as SandboxError
-    }
+    interrupted()
+    const cause = failure ?? workerError(error)
     return {
       ok: false,
       code: cause.code,
@@ -139,11 +134,22 @@ export default async function execute({ source, input, names, limits, port }: In
         cause.code === 'EXECUTION' || cause.code === 'RESOURCE_LIMIT'
           ? cause.stack
               ?.split('\n')
-              .filter((line) => /guest\.ts:\d+/.test(line))
+              .filter((line) => /^\s+at .*guest\.ts:\d+/.test(line))
               .join('\n')
           : undefined,
     } satisfies Outcome
   } finally {
     port?.close()
   }
+}
+
+function workerError(error: unknown) {
+  if (error instanceof SandboxError) return error
+  if (
+    error instanceof Error &&
+    /out of memory|stack overflow|wasm_malloc failed/i.test(error.message)
+  ) {
+    return new SandboxError('RESOURCE_LIMIT', 'Guest exhausted its heap or stack')
+  }
+  return new SandboxError('EXECUTION', 'Guest execution failed')
 }

@@ -24,9 +24,12 @@ export type HostFunction<Args extends unknown[]> = (...args: [...Args, HostConte
 export interface RunOptions {
   /** Module source with a callable default export accepting `(input, host)`. */
   source: string
-  /** Copied into the guest before the function runs. Omission passes `undefined`. */
+  /** A {@link SandboxValue} copied into the guest. Omission passes `undefined`. */
   input?: unknown
-  /** Per-call handlers. The guest sees async functions and the host receives a final context argument. */
+  /**
+   * Per-call handlers, exposed as async functions in the guest. Each receives the guest arguments
+   * followed by a {@link HostContext}. A thrown error sends up to 1024 message characters to the guest.
+   */
   // biome-ignore lint/suspicious/noExplicitAny: each handler accepts its own guest argument list
   host?: Record<string, (...args: any[]) => unknown>
   /** Stops the guest and signals any outstanding host work. */
