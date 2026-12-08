@@ -49,6 +49,18 @@ const viewByteLength = Object.getOwnPropertyDescriptor(
   'byteLength',
 )?.get as (this: Uint8Array) => number
 
+const objectConstructorSource = Function.prototype.toString.call(Object)
+
+function isRecordPrototype(prototype: object | null) {
+  if (prototype === null || prototype === Object.prototype) return true
+  if (types.isProxy(prototype) || Object.getPrototypeOf(prototype) !== null) return false
+  const recordConstructor = Object.getOwnPropertyDescriptor(prototype, 'constructor')?.value
+  return (
+    typeof recordConstructor === 'function' &&
+    Function.prototype.toString.call(recordConstructor) === objectConstructorSource
+  )
+}
+
 export function copyValue(input: unknown, limit: number, root: string) {
   const budget = new ValueBudget(limit)
   const ancestors = new Set<object>()
@@ -81,8 +93,7 @@ export function copyValue(input: unknown, limit: number, root: string) {
     }
     if (ancestors.has(value)) invalidValue(path, 'cyclic reference')
     const array = Array.isArray(value)
-    const prototype = Object.getPrototypeOf(value)
-    if (!array && prototype !== Object.prototype && prototype !== null) {
+    if (!array && !isRecordPrototype(Object.getPrototypeOf(value))) {
       invalidValue(path, 'expected a plain record')
     }
 

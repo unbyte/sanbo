@@ -1,3 +1,4 @@
+import { runInNewContext } from 'node:vm'
 import { describe, expect, it } from 'vitest'
 import { copyValue } from './value'
 
@@ -33,6 +34,14 @@ describe('copyValue', () => {
     }
     expect(() => copyValue(input, 256, 'input')).toThrow(
       /input.rows\[0\].total: expected a data property/,
+    )
+  })
+
+  it('accepts plain records from another realm and rejects class instances there', () => {
+    const input = runInNewContext('({ data: new Uint8Array([7]) })')
+    expect(copyValue(input, 32, 'input').value).toStrictEqual({ data: Uint8Array.of(7) })
+    expect(() => copyValue(runInNewContext('new (class Row {})'), 32, 'input')).toThrow(
+      /plain record/,
     )
   })
 
