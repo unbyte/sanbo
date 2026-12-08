@@ -1,0 +1,53 @@
+import { describe, expect, it } from 'vitest'
+import { copyValue } from './value'
+
+describe('copyValue', () => {
+  it('transfers exactly the visible bytes and leaves the caller’s allocation attached', () => {
+    const backing = new Uint8Array(1024 * 1024)
+    const bytes = backing.subarray(100, 103)
+    bytes.set([4, 5, 6])
+    const copy = copyValue({ bytes, raw: bytes.slice().buffer }, 32, 'input')
+    const result = structuredClone(copy.value, { transfer: copy.buffers })
+    expect(result).toEqual({ bytes: Uint8Array.of(4, 5, 6), raw: bytes.slice().buffer })
+    expect(copy.buffers.map((buffer) => buffer.byteLength)).toEqual([0, 0])
+    expect(backing.byteLength).toBe(1024 * 1024)
+  })
+
+  it('preserves data keys, holes and numbers through structured clone', () => {
+    const child = { ['__proto__']: undefined, n: Number.NaN }
+    const value = [child, child, -0, Infinity]
+    value.length = 6
+    const { value: result } = copyValue(value, 256, 'input')
+    expect(structuredClone(result)).toStrictEqual(value)
+  })
+
+  it('reports the path without calling accessors', () => {
+    const input = {
+      rows: [
+        {
+          get total() {
+            throw new Error('accessed')
+          },
+        },
+      ],
+    }
+    expect(() => copyValue(input, 256, 'input')).toThrow(
+      /input.rows\[0\].total: expected a data property/,
+    )
+  })
+
+  it('locates cycles and unsupported nested values', () => {
+    const input: unknown[] = []
+    input.push(input)
+    expect(() => copyValue(input, 32, 'input')).toThrow(/input\[0\]: cyclic/)
+    expect(() => copyValue({ data: new Map() }, 32, 'input')).toThrow(/input.data: expected/)
+  })
+
+  it('bounds aggregate payload size, including sparse array slots', () => {
+    for (const value of [[new Uint8Array(64), new Uint8Array(64)], new Array(1024)]) {
+      expect(() => copyValue(value, 128, 'input')).toThrow(
+        expect.objectContaining({ code: 'RESOURCE_LIMIT' }),
+      )
+    }
+  })
+})
