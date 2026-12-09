@@ -166,13 +166,16 @@ export default async function fail(n: N) {
 
   it('enforces the value contract on results, host arguments, and host returns', async () => {
     for (const [source, path] of [
-      ['export default () => ({ row: { value: new Date() } })', 'result.row.value'],
+      ['export default () => ({ row: { value: new Int16Array(2) } })', 'result.row.value'],
       ['export default () => { const x = []; x.push(x); return x }', 'result[0]'],
-      ['export default (_, h) => h.save({ value: 1n })', 'args[0].value'],
+      ['export default (_, h) => h.save({ value: Symbol() })', 'args[0].value'],
       ['export default (_, h) => h.save()', 'host return.value'],
     ]) {
       await expect(
-        sandbox.run({ source, host: { save: () => ({ value: new Set() }) } }),
+        sandbox.run({
+          source,
+          host: { save: () => ({ value: new DataView(new ArrayBuffer(4)) }) },
+        }),
       ).rejects.toMatchObject({
         code: 'SERIALIZATION',
         message: expect.stringContaining(path),

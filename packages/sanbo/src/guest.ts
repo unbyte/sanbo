@@ -24,12 +24,35 @@ const setupSource = `(() => {
   const stack = Function.prototype.call.bind(getter(Error.prototype, 'stack'))
   const descriptor = Object.getOwnPropertyDescriptor
   const parse = JSON.parse
+  const integer = BigInt
+  const apply = Reflect.apply
+  const flags = Object.entries({ d: 'hasIndices', g: 'global', i: 'ignoreCase', m: 'multiline',
+    s: 'dotAll', u: 'unicode', v: 'unicodeSets', y: 'sticky' })
+    .map(([flag, key]) => [flag, getter(RegExp.prototype, key)])
   return {
     host: Object.create(null),
     objectPrototype: Object.prototype,
     rangeError: RangeError.prototype,
     internalError: InternalError.prototype,
     ownKeys: Reflect.ownKeys,
+    fromHex: (magnitude, negative) => negative ? -integer(magnitude) : integer(magnitude),
+    bigintText: BigInt.prototype.toString,
+    Date, RegExp, Map, Set,
+    dateTime: Date.prototype.getTime,
+    regexpSource: getter(RegExp.prototype, 'source'),
+    regexpFlags: value => {
+      let result = ''
+      for (let i = 0; i < flags.length; i++) {
+        if (apply(flags[i][1], value, [])) result += flags[i][0]
+      }
+      return result
+    },
+    mapSet: Map.prototype.set,
+    setAdd: Set.prototype.add,
+    mapEntries: Map.prototype.entries,
+    setValues: Set.prototype.values,
+    mapNext: Object.getPrototypeOf(new Map().entries()).next,
+    setNext: Object.getPrototypeOf(new Set().values()).next,
     byteViewLength: getter(Object.getPrototypeOf(Uint8Array.prototype), 'byteLength'),
     bufferLength: getter(ArrayBuffer.prototype, 'byteLength'),
     bind: (dispatch, index) => async (...args) => dispatch(index, args),

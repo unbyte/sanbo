@@ -59,7 +59,22 @@ describe('copyValue', () => {
     const input: unknown[] = []
     input.push(input)
     expect(() => copyValue(input, 32, 'input')).toThrow(/input\[0\]: cyclic/)
-    expect(() => copyValue({ data: new Map() }, 32, 'input')).toThrow(/input.data: expected/)
+    expect(() => copyValue({ data: new WeakMap() }, 32, 'input')).toThrow(/input.data: expected/)
+  })
+
+  it('charges rich values and locates cycles and invalid collection entries', () => {
+    const circular = new Map<string, unknown>()
+    circular.set('self', circular)
+    expect(() => copyValue(circular, 512, 'input')).toThrow('input[0].value: cyclic reference')
+    expect(() => copyValue(new Set([new Int16Array(2)]), 512, 'input')).toThrow(/input\[0\]/)
+    expect(() => copyValue(new Map([[new DataView(new ArrayBuffer(2)), 1]]), 512, 'input')).toThrow(
+      'input[0].key: expected',
+    )
+    for (const value of [1n << 512n, new Date(), /abcdef/gi, new Map([[1, 1]]), new Set([123])]) {
+      expect(() => copyValue(value, 8, 'input')).toThrow(
+        expect.objectContaining({ code: 'RESOURCE_LIMIT' }),
+      )
+    }
   })
 
   it('bounds aggregate payload size, including sparse array slots', () => {

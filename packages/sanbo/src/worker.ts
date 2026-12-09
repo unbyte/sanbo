@@ -95,7 +95,7 @@ export default async function execute({
         if (!deferred) throw new Error('Unknown host call')
         pending.delete(reply.id)
         if (reply.ok) {
-          writeGuestValue(vm, reply.value).consume((value) => deferred.resolve(value))
+          writeGuestValue(vm, setup, reply.value).consume((value) => deferred.resolve(value))
         } else if (reply.code) {
           throw new SandboxError(reply.code, reply.message)
         } else {
@@ -117,7 +117,7 @@ export default async function execute({
     const entry = module.getProp('default')
     if (!entry.isFunction)
       throw new SandboxError('ENTRY_POINT', 'Expected a callable default export')
-    const guestInput = inputJson ? writeGuestUtf8(vm, inputJson) : writeGuestValue(vm, input)
+    const guestInput = inputJson ? writeGuestUtf8(vm, inputJson) : writeGuestValue(vm, setup, input)
     const invocation = guestInput.consume((value) =>
       vm.callFunction(
         setup.getProp('invoke'),

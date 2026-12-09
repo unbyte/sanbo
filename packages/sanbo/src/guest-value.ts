@@ -32,12 +32,55 @@ export function writeGuestUtf8(vm: QuickJS, buffer: ArrayBuffer) {
   }
 }
 
-export function writeGuestValue(vm: QuickJS, value: SandboxValue): JSValueHandle {
+export function writeGuestValue(
+  vm: QuickJS,
+  setup: JSValueHandle,
+  value: SandboxValue,
+): JSValueHandle {
   if (value === undefined) return vm.undefined
   if (value === null) return vm.null
   if (typeof value === 'boolean') return value ? vm.true : vm.false
   if (typeof value === 'number') return allocated(vm.newNumber(value))
   if (typeof value === 'string') return allocated(vm.newString(value))
+  if (typeof value === 'bigint') {
+    // The binding's native bigint accessors only carry a signed 64-bit value.
+    const magnitude = value < 0n ? -value : value
+    return vm.callFunction(
+      setup.getProp('fromHex'),
+      vm.undefined,
+      allocated(vm.newString(`0x${magnitude.toString(16)}`)),
+      value < 0n ? vm.true : vm.false,
+    )
+  }
+  if (value instanceof Date)
+    return vm.construct(setup.getProp('Date'), allocated(vm.newNumber(value.getTime())))
+  if (value instanceof RegExp)
+    return vm.construct(
+      setup.getProp('RegExp'),
+      allocated(vm.newString(value.source)),
+      allocated(vm.newString(value.flags)),
+    )
+  if (value instanceof Map) {
+    const map = vm.construct(setup.getProp('Map'))
+    const set = setup.getProp('mapSet')
+    for (const [key, item] of value)
+      vm.withScope(() =>
+        vm.callFunction(
+          set,
+          map,
+          writeGuestValue(vm, setup, key),
+          writeGuestValue(vm, setup, item),
+        ),
+      )
+    return map
+  }
+  if (value instanceof Set) {
+    const set = vm.construct(setup.getProp('Set'))
+    const add = setup.getProp('setAdd')
+    for (const item of value)
+      vm.withScope(() => vm.callFunction(add, set, writeGuestValue(vm, setup, item)))
+    return set
+  }
   if (value instanceof Uint8Array) return allocated(vm.newUint8Array(value))
   if (value instanceof ArrayBuffer) return allocated(vm.newArrayBuffer(value))
 
@@ -45,7 +88,7 @@ export function writeGuestValue(vm: QuickJS, value: SandboxValue): JSValueHandle
   for (const [key, item] of Object.entries(value)) {
     vm.withScope(() => {
       const name = allocated(vm.newString(key))
-      const child = writeGuestValue(vm, item)
+      const child = writeGuestValue(vm, setup, item)
       // defineProp discards the engine's allocation status. A failed field would silently
       // turn a complete host record into a partial guest record.
       const configurableWritableEnumerable = 7
@@ -75,6 +118,15 @@ export function readGuestValue(
   const ancestors = new Set<number>()
   const buffers: ArrayBuffer[] = []
 
+  function readText(value: JSValueHandle, path: string) {
+    // The UTF-16 length is a lower bound on the UTF-8 payload copied out of Wasm.
+    const units = value.length
+    budget.charge(units, path)
+    const text = value.toString()
+    budget.charge(Buffer.byteLength(text) - units, path)
+    return text
+  }
+
   function read(value: JSValueHandle, path: string): SandboxValue {
     budget.enter(ancestors.size, path)
     if (value.isUndefined) return undefined
@@ -84,16 +136,28 @@ export function readGuestValue(
       budget.charge(8, path)
       return value.toNumber()
     }
-    if (value.isString) {
-      // The UTF-16 length is a lower bound on the UTF-8 payload copied out of Wasm.
-      const units = value.length
-      budget.charge(units, path)
-      const text = value.toString()
-      budget.charge(Buffer.byteLength(text) - units, path)
-      return text
+    if (value.isString) return readText(value, path)
+    if (value.isBigInt) {
+      const hex = readText(
+        vm.callFunction(setup.getProp('bigintText'), value, vm.newNumber(16)),
+        path,
+      )
+      return hex.startsWith('-') ? -BigInt(`0x${hex.slice(1)}`) : BigInt(`0x${hex}`)
     }
     if (!value.isObject || value.isProxy) invalidValue(path, 'expected plain data')
     const brand = value.className
+    if (brand === 'Date') {
+      budget.charge(8, path)
+      return new Date(vm.callFunction(setup.getProp('dateTime'), value).toNumber())
+    }
+    if (brand === 'RegExp') {
+      const source = readText(vm.callFunction(setup.getProp('regexpSource'), value), path)
+      const flags = readText(
+        vm.callFunction(setup.getProp('regexpFlags'), vm.undefined, value),
+        path,
+      )
+      return new RegExp(source, flags)
+    }
     if (brand === 'Uint8Array' || brand === 'ArrayBuffer') {
       const getter = setup.getProp(brand === 'Uint8Array' ? 'byteViewLength' : 'bufferLength')
       budget.charge(vm.callFunction(getter, value).toNumber(), path)
@@ -109,6 +173,31 @@ export function readGuestValue(
 
     const id = value.identity
     if (ancestors.has(id)) invalidValue(path, 'cyclic reference')
+    ancestors.add(id)
+    if (brand === 'Map' || brand === 'Set') {
+      const map = brand === 'Map'
+      const result = map ? new Map<SandboxValue, SandboxValue>() : new Set<SandboxValue>()
+      const iterator = vm.callFunction(setup.getProp(map ? 'mapEntries' : 'setValues'), value)
+      const next = setup.getProp(map ? 'mapNext' : 'setNext')
+      for (;;) {
+        const done = vm.withScope(() => {
+          const step = vm.callFunction(next, iterator)
+          if (step.getProp('done').toBoolean()) return true
+          const entry = step.getProp('value')
+          const child = `${path}[${result.size}]`
+          if (result instanceof Map)
+            result.set(
+              read(entry.getProp('0'), `${child}.key`),
+              read(entry.getProp('1'), `${child}.value`),
+            )
+          else result.add(read(entry, child))
+          return false
+        })
+        if (done) break
+      }
+      ancestors.delete(id)
+      return result
+    }
     const array = value.isArray
     let result: SandboxValue[] | Record<string, SandboxValue>
     if (array) {
@@ -125,7 +214,6 @@ export function readGuestValue(
       }
       result = {}
     }
-    ancestors.add(id)
     const keys = vm.callFunction(setup.getProp('ownKeys'), vm.undefined, value)
     const count = keys.length
     for (let index = 0; index < count; index++) {

@@ -4,14 +4,21 @@ import { SandboxError } from './error'
 /**
  * Data copied between the caller, guest, and host handlers. Records carry their enumerable
  * string-keyed data properties. Byte views carry only their visible range. Shared references
- * can become separate copies. Cycles, accessors, and unsupported values reject the call.
+ * can become separate copies. Maps and sets retain insertion order. Regular expressions
+ * carry their pattern and flags and start at index zero. Cycles and unsupported values reject
+ * the call. Accessors on transferred fields are never invoked.
  */
 export type SandboxValue =
   | undefined
   | null
   | boolean
   | number
+  | bigint
   | string
+  | Date
+  | RegExp
+  | Map<SandboxValue, SandboxValue>
+  | Set<SandboxValue>
   | ArrayBuffer
   | Uint8Array
   | SandboxValue[]
@@ -50,6 +57,9 @@ const viewByteLength = Object.getOwnPropertyDescriptor(
 )?.get as (this: Uint8Array) => number
 
 const objectConstructorSource = Function.prototype.toString.call(Object)
+const regexpSource = Object.getOwnPropertyDescriptor(RegExp.prototype, 'source')?.get as (
+  this: RegExp,
+) => string
 
 function isRecordPrototype(prototype: object | null) {
   if (prototype === null || prototype === Object.prototype) return true
@@ -84,7 +94,24 @@ export function copyValue(input: unknown, limit: number, root: string) {
       budget.charge(Buffer.byteLength(value), path)
       return value
     }
+    if (typeof value === 'bigint') {
+      losslessJson = false
+      budget.charge(value.toString(16).length, path)
+      return value
+    }
     if (typeof value !== 'object' || types.isProxy(value)) invalidValue(path, 'expected plain data')
+    if (types.isDate(value)) {
+      losslessJson = false
+      budget.charge(8, path)
+      return new Date(Date.prototype.getTime.call(value))
+    }
+    if (types.isRegExp(value)) {
+      losslessJson = false
+      budget.charge(Buffer.byteLength(regexpSource.call(value)), path)
+      const pattern = structuredClone(value)
+      budget.charge(pattern.flags.length, path)
+      return pattern
+    }
     if (types.isArrayBuffer(value) || types.isUint8Array(value)) {
       const isView = types.isUint8Array(value)
       try {
@@ -99,6 +126,24 @@ export function copyValue(input: unknown, limit: number, root: string) {
       }
     }
     if (ancestors.has(value)) invalidValue(path, 'cyclic reference')
+    ancestors.add(value)
+    if (types.isMap(value)) {
+      losslessJson = false
+      const result = new Map<SandboxValue, SandboxValue>()
+      Map.prototype.forEach.call(value, (item, key) => {
+        const entry = `${path}[${result.size}]`
+        result.set(copy(key, `${entry}.key`), copy(item, `${entry}.value`))
+      })
+      ancestors.delete(value)
+      return result
+    }
+    if (types.isSet(value)) {
+      losslessJson = false
+      const result = new Set<SandboxValue>()
+      Set.prototype.forEach.call(value, (item) => result.add(copy(item, `${path}[${result.size}]`)))
+      ancestors.delete(value)
+      return result
+    }
     const array = Array.isArray(value)
     if (!array && !isRecordPrototype(Object.getPrototypeOf(value))) {
       invalidValue(path, 'expected a plain record')
@@ -111,7 +156,6 @@ export function copyValue(input: unknown, limit: number, root: string) {
     } else {
       result = {}
     }
-    ancestors.add(value)
     let enumerable = 0
     for (const key of Reflect.ownKeys(value)) {
       const descriptor = Object.getOwnPropertyDescriptor(value, key)
