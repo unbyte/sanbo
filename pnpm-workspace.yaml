@@ -4,3 +4,8 @@ packages:
 allowBuilds:
   esbuild: false
   lefthook: false
+
+peerDependencyRules:
+  allowedVersions:
+    # The benchmark uses Node's native type stripping. The TypeScript peer is a Node 20 fallback.
+    "run@2.1.14>typescript": "^7.0.0"

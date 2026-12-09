@@ -1,63 +1,91 @@
-import { stat } from 'node:fs/promises'
+import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 import { test } from 'vitest'
-import { createSandbox } from '../lib/index.mjs'
+import { loadRuntime, prepare } from './runtimes.mjs'
+import { workloads } from './workloads.mjs'
 
-const scalar = { source: 'export default (n: number) => n * 2', input: 21 }
-const identity = 'export default (value) => value'
+const names = ['sanbo', 'run']
+const exec = promisify(execFile)
+const probeFile = fileURLToPath(new URL('./probe.mjs', import.meta.url))
 
-function latency({ name, latency }) {
-  const samples = latency.samples
+async function probe(kind, runtime) {
+  const { stdout } = await exec(process.execPath, [probeFile, kind, runtime])
+  return JSON.parse(stdout)
+}
+
+function summarize(samples) {
+  const sorted = samples.toSorted((a, b) => a - b)
+  const middle = (sorted.length - 1) / 2
   return {
-    workload: name,
-    calls: samples.length,
-    'median ms': latency.p50.toFixed(3),
-    'p95 ms': samples[Math.ceil(0.95 * samples.length) - 1].toFixed(3),
+    median: (sorted[Math.floor(middle)] + sorted[Math.ceil(middle)]) / 2,
+    p95: sorted[Math.ceil(0.95 * sorted.length) - 1],
   }
 }
 
-test('cold startup', async ({ bench }) => {
-  const result = await bench('create sandbox and finish first call', async () => {
-    const start = performance.now()
-    const sandbox = createSandbox({ maxWorkers: 1 })
-    try {
-      await sandbox.run(scalar)
-      return { overriddenDuration: performance.now() - start }
-    } finally {
-      await sandbox.close()
-    }
-  }).run({ time: 0, iterations: 20, warmup: false })
-  console.table([latency(result)])
+function report(workload, samples) {
+  const sanbo = summarize(samples.sanbo)
+  const run = summarize(samples.run)
+  return {
+    workload,
+    'sanbo median ms': sanbo.median.toFixed(3),
+    'sanbo p95 ms': sanbo.p95.toFixed(3),
+    'run median ms': run.median.toFixed(3),
+    'run p95 ms': run.p95.toFixed(3),
+    'run / sanbo median': (run.median / sanbo.median).toFixed(2),
+  }
+}
+
+test('cold first call', async ({ bench }) => {
+  const results = {}
+  for (const name of names) {
+    const result = await bench(`cold ${name}`, async () => ({
+      overriddenDuration: await probe('cold', name),
+    })).run({ time: 0, iterations: 20, warmup: false })
+    results[name] = result.latency.samples
+  }
+  console.table([report('create runtime and return 42', results)])
 })
 
-test('warm calls on one worker', async ({ bench }) => {
-  const sandbox = createSandbox({ maxWorkers: 1 })
-  const bytes = new Uint8Array(256 * 1024)
-  const view = new Uint8Array(4 * 1024 * 1024).subarray(128, 192)
-  const file = new URL('../package.json', import.meta.url)
-  const cases = [
-    ['scalar', scalar],
-    ['small record', { source: identity, input: { sku: 'tea', price: 125, quantity: 3 } }],
-    ['nested 256 KiB', { source: identity, input: { item: { name: 'tea', bytes } } }],
-    ['64 B slice of 4 MiB', { source: identity, input: view }],
-    [
-      'host file stat',
-      {
-        source: 'export default (_, host) => host.size()',
-        host: { size: async () => (await stat(file)).size },
-      },
-    ],
-  ]
+test('warm serial calls on one worker', async ({ bench }) => {
+  const runtimes = {}
   try {
+    for (const name of names) {
+      const create = await loadRuntime(name)
+      runtimes[name] = create(1)
+    }
     const rows = []
-    for (const [name, options] of cases) {
-      await sandbox.run(options)
-      const result = await bench(name, async () => {
-        await sandbox.run(options)
-      }).run({ time: 500, iterations: 100, warmupTime: 100, warmupIterations: 10 })
-      rows.push(latency(result))
+    for (const [index, workload] of (await workloads()).entries()) {
+      const task = prepare(workload)
+      for (const name of names) {
+        assert.deepStrictEqual(
+          await runtimes[name].call(task),
+          workload.expected,
+          `${name}: ${workload.name}`,
+        )
+      }
+
+      const results = { sanbo: [], run: [] }
+      const first = index % 2 ? names.toReversed() : names
+      for (const [round, order] of [first, first.toReversed()].entries()) {
+        for (const name of order) {
+          const result = await bench(`${name}: ${workload.name} (round ${round + 1})`, async () => {
+            await runtimes[name].call(task)
+          }).run({ time: 0, iterations: 100, warmupTime: 0, warmupIterations: 10 })
+          results[name].push(...result.latency.samples)
+        }
+      }
+      rows.push(report(workload.name, results))
     }
     console.table(rows)
   } finally {
-    await sandbox.close()
+    for (const runtime of Object.values(runtimes)) await runtime.close()
   }
+})
+
+test('resident memory with four live guests', async () => {
+  const rows = []
+  for (const name of names) rows.push({ runtime: name, ...(await probe('capacity', name)) })
+  console.table(rows)
 })
