@@ -36,11 +36,12 @@ export interface RunOptions {
    */
   host?: Record<string, HostHandler>
   /**
-   * Names installed on the guest's global object before the module runs. Values are copied.
+   * Names installed on the guest's global object before the module runs. Data is validated
+   * and copied as a {@link SandboxValue}.
    * Top-level functions are async in the guest and receive a {@link HostContext} on the host.
    * Redefining a non-configurable global rejects the call with `ENTRY_POINT`.
    */
-  globals?: Record<string, SandboxValue | HostHandler>
+  globals?: object | Record<string, SandboxValue | HostHandler>
   /** Stops the guest and signals any outstanding host work. */
   signal?: AbortSignal
 }

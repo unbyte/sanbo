@@ -56,7 +56,11 @@ describe('sandbox calls', () => {
       function total() { return ++cart.quantity * unitPrice }
       export default async (_, host) => [total(), await host.price()]
     `
-    const cart = { sku: 'tea', quantity: 2 }
+    interface Cart {
+      sku: string
+      quantity: number
+    }
+    const cart: Cart = { sku: 'tea', quantity: 2 }
     const quote = (cents: number) =>
       sandbox.run({
         source,
