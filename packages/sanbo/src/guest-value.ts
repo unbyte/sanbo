@@ -1,14 +1,8 @@
 import { JSValueHandle, type QuickJS } from 'quickjs-wasi'
-import { SandboxError } from './error'
+import { invalidValue, SandboxError } from './error'
+import { type ErrorDetails, errorKind, readGuestError } from './error-value'
 
-import {
-  dataProperty,
-  fieldPath,
-  invalidValue,
-  isArrayIndex,
-  type SandboxValue,
-  ValueBudget,
-} from './value'
+import { dataProperty, fieldPath, isArrayIndex, type SandboxValue, ValueBudget } from './value'
 
 function allocated(handle: JSValueHandle) {
   if (handle.vm._getExports().qjs_is_exception(handle.ptr)) {
@@ -60,6 +54,19 @@ export function writeGuestValue(
       allocated(vm.newString(value.source)),
       allocated(vm.newString(value.flags)),
     )
+  if (value instanceof Error) {
+    const kind = errorKind(value)
+    return vm.callFunction(
+      setup.getProp('makeError'),
+      vm.undefined,
+      allocated(vm.newString(kind)),
+      allocated(vm.newString(value.name)),
+      allocated(vm.newString(value.message)),
+      Object.hasOwn(value, 'cause') ? vm.true : vm.false,
+      writeGuestValue(vm, setup, value.cause as SandboxValue),
+      value instanceof AggregateError ? writeGuestValue(vm, setup, value.errors) : vm.undefined,
+    )
+  }
   if (value instanceof Map) {
     const map = vm.construct(setup.getProp('Map'))
     const set = setup.getProp('mapSet')
@@ -117,6 +124,7 @@ export function readGuestValue(
   const budget = new ValueBudget(limit)
   const ancestors = new Set<number>()
   const buffers: ArrayBuffer[] = []
+  const errors: ErrorDetails[] = []
 
   function readText(value: JSValueHandle, path: string) {
     // The UTF-16 length is a lower bound on the UTF-8 payload copied out of Wasm.
@@ -174,6 +182,11 @@ export function readGuestValue(
     const id = value.identity
     if (ancestors.has(id)) invalidValue(path, 'cyclic reference')
     ancestors.add(id)
+    if (value.isError) {
+      const error = readGuestError(vm, setup, value, path, read, errors)
+      ancestors.delete(id)
+      return error
+    }
     if (brand === 'Map' || brand === 'Set') {
       const map = brand === 'Map'
       const result = map ? new Map<SandboxValue, SandboxValue>() : new Set<SandboxValue>()
@@ -239,5 +252,6 @@ export function readGuestValue(
     return result
   }
 
-  return { value: vm.withScope(() => read(input, root)), buffers }
+  const value = vm.withScope(() => read(input, root))
+  return { value, buffers, errors: errors.length ? errors : undefined }
 }

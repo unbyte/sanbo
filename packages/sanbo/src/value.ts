@@ -1,12 +1,14 @@
 import { types } from 'node:util'
-import { SandboxError } from './error'
+import { invalidValue, SandboxError } from './error'
+import { copyHostError, type ErrorDetails } from './error-value'
 
 /**
  * Data copied between the caller, guest, and host handlers. Records carry their enumerable
  * string-keyed data properties. Byte views carry only their visible range. Shared references
  * can become separate copies. Maps and sets retain insertion order. Regular expressions
- * carry their pattern and flags and start at index zero. Cycles and unsupported values reject
- * the call. Accessors on transferred fields are never invoked.
+ * carry their pattern and flags and start at index zero. Error values carry their name,
+ * message, optional cause, and AggregateError members. Stacks stay in their originating realm.
+ * Cycles and unsupported values reject the call. Accessors on transferred fields are never invoked.
  */
 export type SandboxValue =
   | undefined
@@ -17,6 +19,7 @@ export type SandboxValue =
   | string
   | Date
   | RegExp
+  | Error
   | Map<SandboxValue, SandboxValue>
   | Set<SandboxValue>
   | ArrayBuffer
@@ -29,10 +32,6 @@ export const dataProperty = { enumerable: true, writable: true, configurable: tr
 export function fieldPath(path: string, key: string) {
   const label = key.length > 80 ? `${key.slice(0, 80)}…` : key
   return /^[$A-Z_a-z][$\w]*$/.test(label) ? `${path}.${label}` : `${path}[${JSON.stringify(label)}]`
-}
-
-export function invalidValue(path: string, reason: string): never {
-  throw new SandboxError('SERIALIZATION', `${path}: ${reason}`)
 }
 
 export class ValueBudget {
@@ -75,6 +74,7 @@ export function copyValue(input: unknown, limit: number, root: string) {
   const budget = new ValueBudget(limit)
   const ancestors = new Set<object>()
   const buffers: ArrayBuffer[] = []
+  const errors: ErrorDetails[] = []
   let fields = 0
   let losslessJson = true
 
@@ -127,6 +127,12 @@ export function copyValue(input: unknown, limit: number, root: string) {
     }
     if (ancestors.has(value)) invalidValue(path, 'cyclic reference')
     ancestors.add(value)
+    if (types.isNativeError(value)) {
+      losslessJson = false
+      const error = copyHostError(value, path, copy, errors)
+      ancestors.delete(value)
+      return error
+    }
     if (types.isMap(value)) {
       losslessJson = false
       const result = new Map<SandboxValue, SandboxValue>()
@@ -175,7 +181,13 @@ export function copyValue(input: unknown, limit: number, root: string) {
   }
 
   const value = copy(input, root)
-  return { value, buffers, fields, losslessJson: losslessJson && buffers.length === 0 }
+  return {
+    value,
+    buffers,
+    errors: errors.length ? errors : undefined,
+    fields,
+    losslessJson: losslessJson && buffers.length === 0,
+  }
 }
 
 // Each field in the direct representation costs a separate property write into Wasm.
@@ -183,7 +195,7 @@ const minJsonFields = 256
 const encoder = new TextEncoder()
 
 export function copyInput(input: unknown, limit: number) {
-  const { value, buffers, fields, losslessJson } = copyValue(input, limit, 'input')
+  const { value, buffers, errors, fields, losslessJson } = copyValue(input, limit, 'input')
   // Only stringify our validated copy. An inherited toJSON hook could still change its contents.
   if (
     fields >= minJsonFields &&
@@ -202,7 +214,7 @@ export function copyInput(input: unknown, limit: number) {
       if (!(error instanceof RangeError)) throw error
     }
   }
-  return { value, json: undefined, buffers }
+  return { value, json: undefined, buffers, errors }
 }
 
 export function isArrayIndex(key: string) {

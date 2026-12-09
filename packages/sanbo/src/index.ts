@@ -2,6 +2,7 @@ import { createRequire } from 'node:module'
 import { MessageChannel, type Transferable } from 'node:worker_threads'
 import { kTransferable, kValue, Tinypool, type TinypoolWorker } from 'tinypool'
 import { SandboxError } from './error'
+import { restoreErrors } from './error-value'
 import { serveHost } from './host'
 import { resolveOptions, type SandboxOptions } from './options'
 import type { Invocation, Outcome } from './protocol'
@@ -116,7 +117,7 @@ export function createSandbox(options: SandboxOptions = {}): Sandbox {
         if (Buffer.byteLength(source) > limits.maxSourceBytes) {
           throw new SandboxError('RESOURCE_LIMIT', 'Module exceeds the source size limit')
         }
-        const { value, json, buffers } = copyInput(input, limits.maxValueBytes)
+        const { value, json, buffers, errors } = copyInput(input, limits.maxValueBytes)
         const bindings = Object.entries(host ?? {})
         const transferList: Transferable[] = [...buffers]
         if (bindings.length) {
@@ -136,6 +137,7 @@ export function createSandbox(options: SandboxOptions = {}): Sandbox {
           source,
           input: value,
           inputJson: json,
+          errors,
           names: bindings.map(([name]) => name),
           limits,
           port: channel?.port2,
@@ -153,6 +155,7 @@ export function createSandbox(options: SandboxOptions = {}): Sandbox {
           if (outcome.stack) error.stack = `${error.name}: ${error.message}\n${outcome.stack}`
           throw error
         }
+        restoreErrors(outcome.errors)
         return outcome.value as Result
       } catch (error) {
         controller.signal.throwIfAborted()

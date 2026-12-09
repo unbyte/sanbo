@@ -2,6 +2,7 @@ import { on } from 'node:events'
 import type { Deferred, JSValueHandle } from 'quickjs-wasi'
 import { kTransferable, kValue, Tinypool } from 'tinypool'
 import { SandboxError } from './error'
+import { restoreErrors } from './error-value'
 import { compileModule, createGuest, guestException, initializeGuest } from './guest'
 import { readGuestValue, writeGuestUtf8, writeGuestValue } from './guest-value'
 import type { HostReply, HostRequest, Invocation, Outcome } from './protocol'
@@ -11,6 +12,7 @@ export default async function execute({
   source,
   input,
   inputJson,
+  errors: inputErrors,
   names,
   limits,
   port,
@@ -45,12 +47,18 @@ export default async function execute({
           if (calls >= limits.maxHostCalls || pending.size >= limits.maxPendingHostCalls) {
             throw new SandboxError('RESOURCE_LIMIT', 'Guest exceeded its host call limit')
           }
-          const { value, buffers } = readGuestValue(vm, setup, args, limits.maxValueBytes, 'args')
+          const { value, buffers, errors } = readGuestValue(
+            vm,
+            setup,
+            args,
+            limits.maxValueBytes,
+            'args',
+          )
           if (!Array.isArray(value)) throw new Error('Invalid host arguments')
           const id = ++calls
           const deferred = vm.newPromise()
           pending.set(id, deferred)
-          const request: HostRequest = { id, binding: binding.toNumber(), args: value }
+          const request: HostRequest = { id, binding: binding.toNumber(), args: value, errors }
           port.postMessage(request, buffers)
           return deferred.handle
         } catch (error) {
@@ -95,6 +103,7 @@ export default async function execute({
         if (!deferred) throw new Error('Unknown host call')
         pending.delete(reply.id)
         if (reply.ok) {
+          restoreErrors(reply.errors)
           writeGuestValue(vm, setup, reply.value).consume((value) => deferred.resolve(value))
         } else if (reply.code) {
           throw new SandboxError(reply.code, reply.message)
@@ -117,6 +126,7 @@ export default async function execute({
     const entry = module.getProp('default')
     if (!entry.isFunction)
       throw new SandboxError('ENTRY_POINT', 'Expected a callable default export')
+    restoreErrors(inputErrors)
     const guestInput = inputJson ? writeGuestUtf8(vm, inputJson) : writeGuestValue(vm, setup, input)
     const invocation = guestInput.consume((value) =>
       vm.callFunction(
@@ -129,9 +139,15 @@ export default async function execute({
       ),
     )
     const result = await settle(invocation)
-    const { value, buffers } = readGuestValue(vm, setup, result, limits.maxValueBytes, 'result')
+    const { value, buffers, errors } = readGuestValue(
+      vm,
+      setup,
+      result,
+      limits.maxValueBytes,
+      'result',
+    )
     checkExecution()
-    const outcome: Outcome = { ok: true, value }
+    const outcome: Outcome = { ok: true, value, errors }
     return buffers.length ? Tinypool.move({ [kTransferable]: buffers, [kValue]: outcome }) : outcome
   } catch (error) {
     interrupted()

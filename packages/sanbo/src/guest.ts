@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { createRequire, stripTypeScriptTypes } from 'node:module'
 import { EvalFlags, type JSValueHandle, QuickJS } from 'quickjs-wasi'
 import { SandboxError } from './error'
+import { errorConstructors } from './error-value'
 import type { SandboxOptions } from './options'
 
 const wasm = readFile(createRequire(import.meta.url).resolve('quickjs-wasi/quickjs.wasm')).then(
@@ -25,6 +26,19 @@ const setupSource = `(() => {
   const descriptor = Object.getOwnPropertyDescriptor
   const parse = JSON.parse
   const integer = BigInt
+  const NativeError = Error
+  const prototypes = Object.create(null)
+  const kinds = new Map()
+  for (const name of ${JSON.stringify(Object.keys(errorConstructors))}) {
+    prototypes[name] = globalThis[name].prototype
+    kinds.set(prototypes[name], name)
+  }
+  const kindOf = Map.prototype.get.bind(kinds)
+  const setPrototype = Object.setPrototypeOf
+  const define = Object.defineProperty
+  const hidden = (target, key, value) => define(target, key, {
+    __proto__: null, value, writable: true, configurable: true,
+  })
   const apply = Reflect.apply
   const flags = Object.entries({ d: 'hasIndices', g: 'global', i: 'ignoreCase', m: 'multiline',
     s: 'dotAll', u: 'unicode', v: 'unicodeSets', y: 'sticky' })
@@ -35,6 +49,15 @@ const setupSource = `(() => {
     rangeError: RangeError.prototype,
     internalError: InternalError.prototype,
     ownKeys: Reflect.ownKeys,
+    errorKind: kindOf,
+    makeError: (kind, name, message, hasCause, cause, errors) => {
+      const error = new NativeError(message)
+      setPrototype(error, prototypes[kind])
+      if (name !== kind) hidden(error, 'name', name)
+      if (hasCause) hidden(error, 'cause', cause)
+      if (errors !== undefined) hidden(error, 'errors', errors)
+      return error
+    },
     fromHex: (magnitude, negative) => negative ? -integer(magnitude) : integer(magnitude),
     bigintText: BigInt.prototype.toString,
     Date, RegExp, Map, Set,

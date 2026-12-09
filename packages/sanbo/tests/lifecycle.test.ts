@@ -172,6 +172,8 @@ it('bounds source, guest heap and stack, and aggregate value sizes', async () =>
     'export default () => new Uint8Array(4 * 1024 * 1024)',
     'export default function f() { return 1 + f() }',
     'export default () => ({ a: new Uint8Array(64), b: new Uint8Array(64) })',
+    'export default () => new Map([[1, new Set([1n << 1024n])]])',
+    'export default () => new AggregateError([new Error("x".repeat(128))])',
     'export default (_, h) => h.read("x".repeat(200))',
     'export default (_, h) => h.read()',
   ]) {

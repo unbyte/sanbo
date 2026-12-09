@@ -22,3 +22,7 @@ export class SandboxError extends Error {
     this.name = 'SandboxError'
   }
 }
+
+export function invalidValue(path: string, reason: string): never {
+  throw new SandboxError('SERIALIZATION', `${path}: ${reason}`)
+}

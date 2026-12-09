@@ -77,6 +77,20 @@ describe('copyValue', () => {
     }
   })
 
+  it('checks error causes and aggregate members without invoking accessors', () => {
+    const cyclic = new Error('cycle')
+    cyclic.cause = cyclic
+    expect(() => copyValue(cyclic, 512, 'input')).toThrow('input.cause: cyclic reference')
+    const accessor = Object.defineProperty(new Error(), 'message', {
+      get() {
+        throw new Error('read the accessor')
+      },
+    })
+    expect(() => copyValue(new AggregateError([accessor]), 512, 'input')).toThrow(
+      'input.errors[0].message: expected a data property',
+    )
+  })
+
   it('bounds aggregate payload size, including sparse array slots', () => {
     for (const value of [[new Uint8Array(64), new Uint8Array(64)], new Array(1024)]) {
       expect(() => copyValue(value, 128, 'input')).toThrow(

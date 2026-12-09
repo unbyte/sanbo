@@ -1,6 +1,7 @@
 import { types } from 'node:util'
 import type { MessagePort } from 'node:worker_threads'
 import { SandboxError } from './error'
+import { restoreErrors } from './error-value'
 import type { HostReply, HostRequest } from './protocol'
 import { copyValue } from './value'
 
@@ -10,10 +11,11 @@ export function serveHost(
   signal: AbortSignal,
   limit: number,
 ) {
-  port.on('message', async ({ id, binding, args }: HostRequest) => {
+  port.on('message', async ({ id, binding, args, errors }: HostRequest) => {
     if (signal.aborted) return
     let result: unknown
     try {
+      restoreErrors(errors)
       result = await Reflect.apply(handlers[binding], undefined, [...args, { signal }])
     } catch (error) {
       if (signal.aborted) return
@@ -29,8 +31,8 @@ export function serveHost(
     }
     if (signal.aborted) return
     try {
-      const { value, buffers } = copyValue(result, limit, 'host return')
-      port.postMessage({ id, ok: true, value } satisfies HostReply, buffers)
+      const { value, buffers, errors } = copyValue(result, limit, 'host return')
+      port.postMessage({ id, ok: true, value, errors } satisfies HostReply, buffers)
     } catch (error) {
       const cause =
         error instanceof SandboxError
