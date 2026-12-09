@@ -49,7 +49,7 @@ export interface Sandbox {
 }
 
 /**
- * Create a Node.js sandbox for repeated function calls.
+ * Create a reusable sandbox that runs each call in a fresh QuickJS VM on a Node.js worker thread.
  *
  * @example
  * const sandbox = createSandbox({ maxWorkers: 2 })
