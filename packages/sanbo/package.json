@@ -1,6 +1,7 @@
 {
   "name": "sanbo",
   "version": "0.0.1",
+  "description": "Run JavaScript and TypeScript functions in isolated QuickJS VMs from Node.js.",
   "type": "module",
   "main": "src/index.ts",
   "engines": {
@@ -14,10 +15,25 @@
     "url": "https://github.com/unbyte"
   },
   "license": "MIT",
-  "keywords": [],
+  "homepage": "https://github.com/unbyte/sanbo#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/unbyte/sanbo.git",
+    "directory": "packages/sanbo"
+  },
+  "bugs": {
+    "url": "https://github.com/unbyte/sanbo/issues"
+  },
+  "keywords": [
+    "quickjs",
+    "sandbox",
+    "javascript",
+    "typescript",
+    "nodejs"
+  ],
   "scripts": {
     "build": "tsdown",
-    "prepublishOnly": "turbo run build"
+    "prepack": "pnpm run build"
   },
   "publishConfig": {
     "access": "public",
