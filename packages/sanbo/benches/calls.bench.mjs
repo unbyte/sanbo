@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { test } from 'vitest'
-import { domWorkloads } from './dom.mjs'
+import { domRoundTrips, domWorkloads } from './dom.mjs'
 import { loadRuntime, prepare } from './runtimes.mjs'
 import { workloads } from './workloads.mjs'
 
@@ -59,12 +59,14 @@ async function measureWarm(bench, cases, iterations, warmupIterations) {
     const rows = []
     for (const [index, workload] of cases.entries()) {
       const task = prepare(workload)
+      const original = structuredClone(workload.input)
+      const call = (name) => {
+        const result = runtimes[name].call(task)
+        return workload.decodeResult ? result.then(workload.decodeResult) : result
+      }
       for (const name of names) {
-        assert.deepStrictEqual(
-          await runtimes[name].call(task),
-          workload.expected,
-          `${name}: ${workload.name}`,
-        )
+        assert.deepStrictEqual(await call(name), workload.expected, `${name}: ${workload.name}`)
+        assert.deepStrictEqual(workload.input, original, `${name} modified the caller's input`)
       }
 
       const results = { sanbo: [], run: [] }
@@ -72,7 +74,7 @@ async function measureWarm(bench, cases, iterations, warmupIterations) {
       for (const [round, order] of [first, first.toReversed()].entries()) {
         for (const name of order) {
           const result = await bench(`${name}: ${workload.name} (round ${round + 1})`, async () => {
-            await runtimes[name].call(task)
+            await call(name)
           }).run({ time: 0, iterations, warmupTime: 0, warmupIterations })
           results[name].push(...result.latency.samples)
         }
@@ -91,6 +93,10 @@ test('warm serial calls on one worker', async ({ bench }) => {
 
 test('audit a 10,002-node DOM tree', async ({ bench }) => {
   await measureWarm(bench, domWorkloads(), 20, 3)
+})
+
+test('edit and return a 10,002-node DOM tree', async ({ bench }) => {
+  await measureWarm(bench, domRoundTrips(), 20, 3)
 })
 
 test('resident memory with four live guests', async () => {

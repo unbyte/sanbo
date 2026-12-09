@@ -22,12 +22,24 @@ The fixture is a data-only snapshot of a product catalog. Its document, elements
 
 | Caller supplies | Sanbo median (ms) | Sanbo p95 (ms) | run median (ms) | run p95 (ms) |
 | --------------- | ----------------: | -------------: | --------------: | -----------: |
-| Tree of records |            29.668 |         32.445 |          64.622 |       68.929 |
-| JSON text       |            14.205 |         16.832 |          23.420 |       28.393 |
+| Tree of records |            29.604 |         40.515 |          64.624 |       88.213 |
+| JSON text       |            13.979 |         29.775 |          23.790 |       36.326 |
 
 Each row covers 40 warm serial calls per engine in two blocks of 20, with three warmups per block and reversed engine order. In the first row, Sanbo validates and snapshots the records, encodes them as UTF-8 JSON, and transfers one owned buffer to the worker. The worker copies the bytes into Wasm and QuickJS parses the tree before invoking the guest function. Sanbo's previous field-by-field path took 58.806 ms median on the same workload at commit `73e8314`.
 
 In the second row, the caller runs `JSON.stringify(tree)` on every call and the guest runs `JSON.parse(text)` before the same audit. Both operations are timed. Sanbo receives a single string in this case, so the caller takes responsibility for how its tree maps to JSON.
+
+### Edit and return the full tree
+
+QuickJS updates all 1,248 product links to include the product name and fills the missing alt text on 312 images. It returns the entire 10,002-node document, which now occupies 692,302 bytes as UTF-8 JSON. Before timing each engine, the benchmark compares the host's result with an independently built edited tree and checks that the caller still holds the original. [Fixture and guest edits](./dom.mjs)
+
+| Caller supplies | Guest returns   | Sanbo median (ms) | Sanbo p95 (ms) | run median (ms) | run p95 (ms) |
+| --------------- | --------------- | ----------------: | -------------: | --------------: | -----------: |
+| Tree of records | Tree of records |           245.069 |        285.063 |         310.013 |      375.022 |
+| Tree of records | JSON text       |            41.361 |         51.739 |         283.650 |      379.891 |
+| JSON text       | JSON text       |            26.582 |         30.459 |         242.692 |      286.956 |
+
+Each row uses the same 40-call sampling procedure as the audit. Timing starts with a tree on the host and ends with the edited tree on the host, including every stringify and parse. With the same record input, returning JSON text reduced Sanbo's median from 245.1 to 41.4 ms. The structured return walks the guest's properties individually. The JSON return copies one string out of QuickJS and parses it on the host. Run this comparison with `pnpm bench -t 'edit and return'`.
 
 ## Call and transfer costs
 

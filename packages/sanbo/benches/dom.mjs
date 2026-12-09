@@ -6,16 +6,18 @@ function text(data) {
   return { nodeType: 3, data }
 }
 
-function catalogTree() {
+function catalogTree({ descriptiveLabels = false } = {}) {
   const sections = Array.from({ length: 16 }, (_, section) => {
     const cards = Array.from({ length: 78 }, (_, item) => {
       const id = section * 78 + item
       const title = `Café 茶 🍵 ${id}`
       const image = { src: `/images/${id}.webp` }
-      if (id % 4) image.alt = title
+      if (id % 4 || descriptiveLabels) image.alt = title
       return element('article', { id: `product-${id}` }, [
         element('h2', {}, [text(title)]),
-        element('a', { href: `/products/${id}` }, [text('View product')]),
+        element('a', { href: `/products/${id}` }, [
+          text(descriptiveLabels ? `View ${title}` : 'View product'),
+        ]),
         element('img', image),
         element('span', { class: 'price' }, [text(`€${id % 100}.99`)]),
       ])
@@ -52,6 +54,41 @@ export function domWorkloads() {
       input,
       encodeInput: JSON.stringify,
       entry: `text => (${audit})(JSON.parse(text))`,
+      expected,
+    },
+  ]
+}
+
+function labelProducts(root) {
+  for (const section of root.childNodes[0].childNodes) {
+    for (const card of section.childNodes) {
+      const [heading, link, image] = card.childNodes
+      const title = heading.childNodes[0].data
+      link.childNodes[0].data = `View ${title}`
+      image.attributes.alt ??= title
+    }
+  }
+  return root
+}
+
+export function domRoundTrips() {
+  const input = catalogTree()
+  const expected = catalogTree({ descriptiveLabels: true })
+  return [
+    { name: 'edit DOM, tree → tree', input, entry: labelProducts, expected },
+    {
+      name: 'edit DOM, tree → JSON',
+      input,
+      entry: `tree => JSON.stringify((${labelProducts})(tree))`,
+      decodeResult: JSON.parse,
+      expected,
+    },
+    {
+      name: 'edit DOM, JSON → JSON',
+      input,
+      encodeInput: JSON.stringify,
+      entry: `text => JSON.stringify((${labelProducts})(JSON.parse(text)))`,
+      decodeResult: JSON.parse,
       expected,
     },
   ]
