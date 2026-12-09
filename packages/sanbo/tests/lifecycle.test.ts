@@ -188,4 +188,19 @@ it('rejects an input the guest cannot allocate before calling the entry point', 
   await expect(sandbox.run({ source: 'export default () => 7', input })).rejects.toMatchObject({
     code: 'RESOURCE_LIMIT',
   })
+  const rows = Array.from({ length: 10_000 }, (_, id) => ({ id, title: '茶 🍵' }))
+  await expect(
+    sandbox.run({ source: 'export default () => 7', input: rows }),
+  ).rejects.toMatchObject({
+    code: 'RESOURCE_LIMIT',
+  })
+})
+
+it('charges large inputs by value size even when their JSON needs more bytes', async () => {
+  const input = Array.from({ length: 512 }, () => '\0')
+  const sandbox = sandboxForTest({ maxValueBytes: 1537 })
+  const source = 'export default items => items.length'
+  expect(await sandbox.run({ source, input })).toBe(512)
+  input.push('\0')
+  await expect(sandbox.run({ source, input })).rejects.toMatchObject({ code: 'RESOURCE_LIMIT' })
 })

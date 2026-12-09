@@ -23,6 +23,7 @@ const setupSource = `(() => {
   const slice = Function.prototype.call.bind(String.prototype.slice)
   const stack = Function.prototype.call.bind(getter(Error.prototype, 'stack'))
   const descriptor = Object.getOwnPropertyDescriptor
+  const parse = JSON.parse
   return {
     host: Object.create(null),
     objectPrototype: Object.prototype,
@@ -32,7 +33,7 @@ const setupSource = `(() => {
     byteViewLength: getter(Object.getPrototypeOf(Uint8Array.prototype), 'byteLength'),
     bufferLength: getter(ArrayBuffer.prototype, 'byteLength'),
     bind: (dispatch, index) => async (...args) => dispatch(index, args),
-    invoke: async (entry, input, host) => entry(input, host),
+    invoke: async (entry, input, host, json) => entry(json ? parse(input) : input, host),
     describe: (error, isError) => {
       if (typeof error === 'string') return [slice(error, 0, 1024), '']
       if (!isError) return ['Guest threw a value', '']

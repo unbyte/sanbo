@@ -5,7 +5,7 @@ import { SandboxError } from './error'
 import { serveHost } from './host'
 import { resolveOptions, type SandboxOptions } from './options'
 import type { Invocation, Outcome } from './protocol'
-import { copyValue, type SandboxValue } from './value'
+import { copyInput, type SandboxValue } from './value'
 
 export { SandboxError, type SandboxErrorCode } from './error'
 export type { SandboxOptions } from './options'
@@ -116,7 +116,7 @@ export function createSandbox(options: SandboxOptions = {}): Sandbox {
         if (Buffer.byteLength(source) > limits.maxSourceBytes) {
           throw new SandboxError('RESOURCE_LIMIT', 'Module exceeds the source size limit')
         }
-        const { value, buffers } = copyValue(input, limits.maxValueBytes, 'input')
+        const { value, json, buffers } = copyInput(input, limits.maxValueBytes)
         const bindings = Object.entries(host ?? {})
         const transferList: Transferable[] = [...buffers]
         if (bindings.length) {
@@ -135,6 +135,7 @@ export function createSandbox(options: SandboxOptions = {}): Sandbox {
         const task: Invocation = {
           source,
           input: value,
+          inputJson: json,
           names: bindings.map(([name]) => name),
           limits,
           port: channel?.port2,

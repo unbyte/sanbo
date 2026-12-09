@@ -65,11 +65,18 @@ export function copyValue(input: unknown, limit: number, root: string) {
   const budget = new ValueBudget(limit)
   const ancestors = new Set<object>()
   const buffers: ArrayBuffer[] = []
+  let fields = 0
+  let losslessJson = true
 
   function copy(value: unknown, path: string): SandboxValue {
     budget.enter(ancestors.size, path)
-    if (value === null || value === undefined || typeof value === 'boolean') return value
+    if (value === undefined) {
+      losslessJson = false
+      return value
+    }
+    if (value === null || typeof value === 'boolean') return value
     if (typeof value === 'number') {
+      if (!Number.isFinite(value) || Object.is(value, -0)) losslessJson = false
       budget.charge(8, path)
       return value
     }
@@ -105,9 +112,11 @@ export function copyValue(input: unknown, limit: number, root: string) {
       result = {}
     }
     ancestors.add(value)
+    let enumerable = 0
     for (const key of Reflect.ownKeys(value)) {
       const descriptor = Object.getOwnPropertyDescriptor(value, key)
       if (!descriptor?.enumerable) continue
+      enumerable++
       if (typeof key !== 'string') invalidValue(path, 'symbol keys are unsupported')
       const child = array ? `${path}[${key}]` : fieldPath(path, key)
       if (!('value' in descriptor)) invalidValue(child, 'expected a data property')
@@ -115,11 +124,41 @@ export function copyValue(input: unknown, limit: number, root: string) {
       if (!array) budget.charge(Buffer.byteLength(key), child)
       Object.defineProperty(result, key, { ...dataProperty, value: copy(descriptor.value, child) })
     }
+    fields += enumerable
+    if (array && enumerable !== value.length) losslessJson = false
     ancestors.delete(value)
     return result
   }
 
-  return { value: copy(input, root), buffers }
+  const value = copy(input, root)
+  return { value, buffers, fields, losslessJson: losslessJson && buffers.length === 0 }
+}
+
+// Each field in the direct representation costs a separate property write into Wasm.
+const minJsonFields = 256
+const encoder = new TextEncoder()
+
+export function copyInput(input: unknown, limit: number) {
+  const { value, buffers, fields, losslessJson } = copyValue(input, limit, 'input')
+  // Only stringify our validated copy. An inherited toJSON hook could still change its contents.
+  if (
+    fields >= minJsonFields &&
+    losslessJson &&
+    !('toJSON' in Array.prototype) &&
+    !('toJSON' in Object.prototype)
+  ) {
+    try {
+      const text = JSON.stringify(value)
+      if (Buffer.byteLength(text) <= limit) {
+        const json = encoder.encode(text).buffer
+        return { value: undefined, json, buffers: [json] }
+      }
+    } catch (error) {
+      // Escapes can expand a valid input past V8's maximum string length.
+      if (!(error instanceof RangeError)) throw error
+    }
+  }
+  return { value, json: undefined, buffers }
 }
 
 export function isArrayIndex(key: string) {

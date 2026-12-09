@@ -6,6 +6,7 @@ import type { SandboxValue } from './value'
 export interface Invocation {
   source: string
   input: SandboxValue
+  inputJson?: ArrayBuffer
   limits: Required<SandboxOptions>
   names: string[]
   port?: MessagePort

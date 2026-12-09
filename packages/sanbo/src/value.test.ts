@@ -1,6 +1,16 @@
 import { runInNewContext } from 'node:vm'
 import { describe, expect, it } from 'vitest'
-import { copyValue } from './value'
+import { copyInput, copyValue } from './value'
+
+it('hands a large JSON tree to the worker in one owned buffer', () => {
+  const input = Array.from({ length: 10_000 }, (_, id) => ({ id, text: '茶🍵' }))
+  const { json, value, buffers } = copyInput(input, 1024 * 1024)
+  expect(value).toBeUndefined()
+  expect(buffers).toHaveLength(1)
+  const received = structuredClone(json, { transfer: buffers })
+  expect(json?.byteLength).toBe(0)
+  expect(JSON.parse(new TextDecoder().decode(received))).toStrictEqual(input)
+})
 
 describe('copyValue', () => {
   it('transfers exactly the visible bytes and leaves the caller’s allocation attached', () => {

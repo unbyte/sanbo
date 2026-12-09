@@ -3,11 +3,18 @@ import type { Deferred, JSValueHandle } from 'quickjs-wasi'
 import { kTransferable, kValue, Tinypool } from 'tinypool'
 import { SandboxError } from './error'
 import { compileModule, createGuest, guestException, initializeGuest } from './guest'
-import { readGuestValue, writeGuestValue } from './guest-value'
+import { readGuestValue, writeGuestUtf8, writeGuestValue } from './guest-value'
 import type { HostReply, HostRequest, Invocation, Outcome } from './protocol'
 import { dataProperty } from './value'
 
-export default async function execute({ source, input, names, limits, port }: Invocation) {
+export default async function execute({
+  source,
+  input,
+  inputJson,
+  names,
+  limits,
+  port,
+}: Invocation) {
   let cpuRemaining = limits.cpuTimeoutMs
   let cpuDeadline = Infinity
   let failure: SandboxError | undefined
@@ -110,15 +117,18 @@ export default async function execute({ source, input, names, limits, port }: In
     const entry = module.getProp('default')
     if (!entry.isFunction)
       throw new SandboxError('ENTRY_POINT', 'Expected a callable default export')
-    const result = await settle(
+    const guestInput = inputJson ? writeGuestUtf8(vm, inputJson) : writeGuestValue(vm, input)
+    const invocation = guestInput.consume((value) =>
       vm.callFunction(
         setup.getProp('invoke'),
         vm.undefined,
         entry,
-        writeGuestValue(vm, input),
+        value,
         host,
+        inputJson ? vm.true : vm.false,
       ),
     )
+    const result = await settle(invocation)
     const { value, buffers } = readGuestValue(vm, setup, result, limits.maxValueBytes, 'result')
     checkExecution()
     const outcome: Outcome = { ok: true, value }

@@ -1,4 +1,4 @@
-import type { JSValueHandle, QuickJS } from 'quickjs-wasi'
+import { JSValueHandle, type QuickJS } from 'quickjs-wasi'
 import { SandboxError } from './error'
 
 import {
@@ -15,6 +15,21 @@ function allocated(handle: JSValueHandle) {
     throw new SandboxError('RESOURCE_LIMIT', 'Guest heap exhausted while copying a value')
   }
   return handle
+}
+
+export function writeGuestUtf8(vm: QuickJS, buffer: ArrayBuffer) {
+  const engine = vm._getExports()
+  const size = buffer.byteLength
+  const ptr = engine.wasm_malloc(size + 1)
+  if (!ptr) throw new SandboxError('RESOURCE_LIMIT', 'Guest could not allocate the input text')
+  try {
+    const memory = new Uint8Array(engine.memory.buffer)
+    memory.set(new Uint8Array(buffer), ptr)
+    memory[ptr + size] = 0
+    return allocated(new JSValueHandle(vm, engine.qjs_new_string(ptr, size)))
+  } finally {
+    engine.wasm_free(ptr)
+  }
 }
 
 export function writeGuestValue(vm: QuickJS, value: SandboxValue): JSValueHandle {

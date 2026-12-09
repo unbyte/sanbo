@@ -91,6 +91,52 @@ describe('sandbox calls', () => {
     ).toBe(3)
   })
 
+  it('snapshots large trees before dispatch and preserves their text and data keys', async () => {
+    const expected = { ['__proto__']: '茶🍵', 'title\0': '\uD800', value: 1.25 }
+    const leaf = { ...expected }
+    Object.defineProperty(leaf, 'toJSON', {
+      get() {
+        throw new Error('read a non-enumerable property')
+      },
+    })
+    const children = Array.from({ length: 512 }, () => leaf)
+    const result = sandbox.run({
+      source: `
+        JSON.parse = () => null
+        export default ({ children }) => {
+          children[0].value++
+          return [children.length, children[0], children[511]]
+        }
+      `,
+      input: { children },
+    })
+    leaf.value = 5
+    children.length = 0
+    expect(await result).toStrictEqual([512, { ...expected, value: 2.25 }, expected])
+  })
+
+  it('preserves non-JSON values inside large inputs', async () => {
+    const rows = Array.from({ length: 512 }, (_, id) => ({ id }))
+    const sparse = new Array(3)
+    sparse[1] = 7
+    for (const detail of [
+      { missing: undefined },
+      -0,
+      NaN,
+      Infinity,
+      -Infinity,
+      sparse,
+      Uint8Array.of(4),
+      new ArrayBuffer(2),
+    ]) {
+      const value = await sandbox.run({
+        source: 'export default ({ detail }) => detail',
+        input: { rows, detail },
+      })
+      expect(value).toStrictEqual(detail)
+    }
+  })
+
   it('reports source and entry-point errors and rejects external imports', async () => {
     for (const source of ['export default 42', 'export const answer = 42']) {
       await expect(sandbox.run({ source })).rejects.toMatchObject({ code: 'ENTRY_POINT' })
