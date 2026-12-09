@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { test } from 'vitest'
+import { domWorkloads } from './dom.mjs'
 import { loadRuntime, prepare } from './runtimes.mjs'
 import { workloads } from './workloads.mjs'
 
@@ -48,7 +49,7 @@ test('cold first call', async ({ bench }) => {
   console.table([report('create runtime and return 42', results)])
 })
 
-test('warm serial calls on one worker', async ({ bench }) => {
+async function measureWarm(bench, cases, iterations, warmupIterations) {
   const runtimes = {}
   try {
     for (const name of names) {
@@ -56,7 +57,7 @@ test('warm serial calls on one worker', async ({ bench }) => {
       runtimes[name] = create(1)
     }
     const rows = []
-    for (const [index, workload] of (await workloads()).entries()) {
+    for (const [index, workload] of cases.entries()) {
       const task = prepare(workload)
       for (const name of names) {
         assert.deepStrictEqual(
@@ -72,7 +73,7 @@ test('warm serial calls on one worker', async ({ bench }) => {
         for (const name of order) {
           const result = await bench(`${name}: ${workload.name} (round ${round + 1})`, async () => {
             await runtimes[name].call(task)
-          }).run({ time: 0, iterations: 100, warmupTime: 0, warmupIterations: 10 })
+          }).run({ time: 0, iterations, warmupTime: 0, warmupIterations })
           results[name].push(...result.latency.samples)
         }
       }
@@ -82,6 +83,14 @@ test('warm serial calls on one worker', async ({ bench }) => {
   } finally {
     for (const runtime of Object.values(runtimes)) await runtime.close()
   }
+}
+
+test('warm serial calls on one worker', async ({ bench }) => {
+  await measureWarm(bench, await workloads(), 100, 10)
+})
+
+test('audit a 10,002-node DOM tree', async ({ bench }) => {
+  await measureWarm(bench, domWorkloads(), 20, 3)
 })
 
 test('resident memory with four live guests', async () => {

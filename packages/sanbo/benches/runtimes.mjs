@@ -3,8 +3,9 @@ const maxStackBytes = 256 * 1024
 const timeoutMs = 10_000
 const cpuTimeoutMs = 1000
 
-export function prepare({ entry, input, host }) {
+export function prepare({ entry, input, host, encodeInput }) {
   const hasInput = input !== undefined
+  const readInput = () => (encodeInput ? encodeInput(input) : input)
   const hostFunctions = {}
   if (host) hostFunctions.host = host
   if (hasInput) {
@@ -13,12 +14,18 @@ export function prepare({ entry, input, host }) {
       read: () =>
         input instanceof Uint8Array && input.byteLength !== input.buffer.byteLength
           ? input.slice()
-          : input,
+          : readInput(),
     }
   }
 
   return {
-    sanbo: { source: `export default ${entry}`, input, host },
+    sanbo: {
+      source: `export default ${entry}`,
+      get input() {
+        return readInput()
+      },
+      host,
+    },
     run: {
       source: `return (${entry})(${hasInput ? 'await data.read()' : 'undefined'}, ${host ? 'host' : 'undefined'})`,
       hostFunctions,
