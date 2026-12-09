@@ -3,8 +3,7 @@ import { defineConfig } from 'vitest/config'
 export default defineConfig({
   test: {
     benchmark: {
-      include: ['packages/*/benches/**/*.bench.mjs'],
-      retainSamples: true,
+      include: ['packages/*/benches/**/*.bench.ts'],
     },
     coverage: {
       provider: 'v8',

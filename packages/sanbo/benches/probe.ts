@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { loadRuntime, prepare } from './runtimes.mjs'
+import { loadRuntime, prepare } from './runtimes.ts'
 
 const [kind, name] = process.argv.slice(2)
 const create = await loadRuntime(name)
@@ -21,8 +21,8 @@ async function cold() {
 async function capacity() {
   const workers = 4
   const bytes = new Uint8Array(256 * 1024)
-  const atCapacity = Promise.withResolvers()
-  const release = Promise.withResolvers()
+  const atCapacity = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
   let waiting = 0
   const task = prepare({
     input: bytes,
@@ -32,7 +32,7 @@ async function capacity() {
         return release.promise
       },
     },
-    entry: async (bytes, host) => {
+    entry: async (bytes: Uint8Array, host: { hold(): Promise<void> }) => {
       await host.hold()
       return bytes.byteLength
     },

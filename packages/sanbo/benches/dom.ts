@@ -1,9 +1,24 @@
-function element(localName, attributes, childNodes = []) {
+import type { Workload } from './runtimes'
+
+type DomNode = ElementNode | ReturnType<typeof text> | { nodeType: 9; childNodes: ElementNode[] }
+
+interface ElementNode<Child extends DomNode = DomNode> {
+  nodeType: 1
+  localName: string
+  attributes: Record<string, string>
+  childNodes: Child[]
+}
+
+function element<Child extends DomNode = never>(
+  localName: string,
+  attributes: Record<string, string>,
+  childNodes: Child[] = [],
+): ElementNode<Child> {
   return { nodeType: 1, localName, attributes, childNodes }
 }
 
-function text(data) {
-  return { nodeType: 3, data }
+function text(data: string) {
+  return { nodeType: 3 as const, data }
 }
 
 function catalogTree({ descriptiveLabels = false } = {}) {
@@ -11,7 +26,7 @@ function catalogTree({ descriptiveLabels = false } = {}) {
     const cards = Array.from({ length: 78 }, (_, item) => {
       const id = section * 78 + item
       const title = `Café 茶 🍵 ${id}`
-      const image = { src: `/images/${id}.webp` }
+      const image: Record<string, string> = { src: `/images/${id}.webp` }
       if (id % 4 || descriptiveLabels) image.alt = title
       return element('article', { id: `product-${id}` }, [
         element('h2', {}, [text(title)]),
@@ -24,27 +39,30 @@ function catalogTree({ descriptiveLabels = false } = {}) {
     })
     return element('section', { id: `category-${section}` }, cards)
   })
-  return { nodeType: 9, childNodes: [element('main', {}, sections)] }
+  return { nodeType: 9 as const, childNodes: [element('main', {}, sections)] }
 }
 
-function audit(root) {
+function audit(root: DomNode) {
   const pending = [root]
   const result = { nodes: 0, productLinks: 0, imagesWithoutAlt: 0, teaHeadings: 0 }
-  while (pending.length) {
-    const node = pending.pop()
+  for (let node = pending.pop(); node; node = pending.pop()) {
     result.nodes++
     if (node.nodeType === 3) continue
-    if (node.localName === 'a' && node.attributes.href.startsWith('/products/'))
-      result.productLinks++
-    if (node.localName === 'img' && !node.attributes.alt) result.imagesWithoutAlt++
-    if (node.localName === 'h2' && node.childNodes[0].data.startsWith('Café 茶 🍵'))
-      result.teaHeadings++
+    if (node.nodeType === 1) {
+      if (node.localName === 'a' && node.attributes.href.startsWith('/products/'))
+        result.productLinks++
+      if (node.localName === 'img' && !node.attributes.alt) result.imagesWithoutAlt++
+      if (node.localName === 'h2') {
+        const heading = node.childNodes[0]
+        if (heading?.nodeType === 3 && heading.data.startsWith('Café 茶 🍵')) result.teaHeadings++
+      }
+    }
     for (const child of node.childNodes) pending.push(child)
   }
   return result
 }
 
-export function domWorkloads() {
+export function domWorkloads(): Workload[] {
   const input = catalogTree()
   const expected = { nodes: 10002, productLinks: 1248, imagesWithoutAlt: 312, teaHeadings: 1248 }
   return [
@@ -59,7 +77,7 @@ export function domWorkloads() {
   ]
 }
 
-function labelProducts(root) {
+function labelProducts(root: ReturnType<typeof catalogTree>) {
   for (const section of root.childNodes[0].childNodes) {
     for (const card of section.childNodes) {
       const [heading, link, image] = card.childNodes
@@ -71,7 +89,7 @@ function labelProducts(root) {
   return root
 }
 
-export function domRoundTrips() {
+export function domRoundTrips(): Workload[] {
   const input = catalogTree()
   const expected = catalogTree({ descriptiveLabels: true })
   return [

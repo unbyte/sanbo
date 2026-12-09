@@ -1,7 +1,8 @@
 import { stat } from 'node:fs/promises'
+import type { Workload } from './runtimes'
 
 function checkout() {
-  const prices = { tea: 375, coffee: 1299, sugar: 220, cocoa: 650 }
+  const prices: Record<string, number> = { tea: 375, coffee: 1299, sugar: 220, cocoa: 650 }
   const skus = Object.keys(prices)
   const cart = Array.from({ length: 12 }, (_, index) => ({
     sku: skus[index % skus.length],
@@ -11,13 +12,17 @@ function checkout() {
   return {
     name: 'price 12 cart lines',
     input: cart,
-    host: { unitPrice: (sku) => prices[sku] },
-    entry: async (lines, host) => {
-      const catalog = new Map()
+    host: { unitPrice: (sku: string) => prices[sku] },
+    entry: async (lines: typeof cart, host: { unitPrice(sku: string): Promise<number> }) => {
+      const catalog = new Map<string, number>()
       let subtotal = 0
       for (const { sku, quantity } of lines) {
-        if (!catalog.has(sku)) catalog.set(sku, await host.unitPrice(sku))
-        subtotal += catalog.get(sku) * quantity
+        let price = catalog.get(sku)
+        if (price === undefined) {
+          price = await host.unitPrice(sku)
+          catalog.set(sku, price)
+        }
+        subtotal += price * quantity
       }
       const tax = Math.round(subtotal * 0.075)
       return { subtotal, tax, total: subtotal + tax }
@@ -43,8 +48,8 @@ function salesReports() {
     .sort((a, b) => b.cents - a.cents || a.store - b.store)
     .slice(0, 5)
 
-  const entry = async (input, host) => {
-    const totals = new Map()
+  const entry = async (input: typeof rows | undefined, host: { sales(): Promise<typeof rows> }) => {
+    const totals = new Map<number, (typeof expected)[number]>()
     for (const row of input ?? (await host.sales())) {
       if (row.refunded) continue
       const total = totals.get(row.store) ?? { store: row.store, orders: 0, cents: 0 }
@@ -72,10 +77,11 @@ function grayscale() {
       gray[pixel] = Math.floor((77 * x + 150 * y + 29 * (x ^ y)) / 256)
     }
   }
+  const input = { width, height, bytes: rgba }
   return {
     name: 'convert RGBA to grayscale',
-    input: { width, height, bytes: rgba },
-    entry: ({ width, height, bytes }) => {
+    input,
+    entry: ({ width, height, bytes }: typeof input) => {
       const gray = new Uint8Array(width * height)
       for (let pixel = 0; pixel < gray.length; pixel++) {
         const i = pixel * 4
@@ -102,7 +108,7 @@ function audioWindow() {
   return {
     name: 'meter a PCM16 audio window',
     input: window,
-    entry: (bytes) => {
+    entry: (bytes: Uint8Array) => {
       const samples = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
       let sumSquares = 0
       let peak = 0
@@ -117,21 +123,21 @@ function audioWindow() {
   }
 }
 
-export async function workloads() {
-  const identity = (value) => value
+export async function workloads(): Promise<Workload[]> {
+  const identity = (value: unknown) => value
   const record = { sku: 'tea', price: 125, quantity: 3 }
   const nested = { item: { name: 'tea', bytes: new Uint8Array(256 * 1024) } }
   const slice = new Uint8Array(4 * 1024 * 1024).subarray(128, 192)
   const file = new URL('../package.json', import.meta.url)
   return [
     { name: 'constant, no host calls', entry: () => 42, expected: 42 },
-    { name: 'scalar', entry: (n) => n * 2, input: 21, expected: 42 },
+    { name: 'scalar', entry: (n: number) => n * 2, input: 21, expected: 42 },
     { name: 'small record', entry: identity, input: record, expected: record },
     { name: 'nested 256 KiB', entry: identity, input: nested, expected: nested },
     { name: '64 B slice of 4 MiB', entry: identity, input: slice, expected: slice },
     {
       name: 'host file stat',
-      entry: (_, host) => host.size(),
+      entry: (_: unknown, host: { size(): Promise<number> }) => host.size(),
       host: { size: async () => (await stat(file)).size },
       expected: (await stat(file)).size,
     },

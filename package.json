@@ -10,7 +10,7 @@
     "fix": "biome check --write",
     "test": "vitest run",
     "test:update": "vitest run --update",
-    "bench": "pnpm --filter sanbo build && vitest bench --run --disableConsoleIntercept",
+    "bench": "vitest bench --run --reporter=default",
     "cov": "vitest run --coverage"
   },
   "devDependencies": {

@@ -6,11 +6,12 @@
     "types": ["node"],
     "moduleResolution": "bundler",
     "noEmit": true,
+    "allowImportingTsExtensions": true,
     "strict": true,
     "esModuleInterop": true,
     "skipLibCheck": true,
     "incremental": true,
     "tsBuildInfoFile": "./node_modules/.tsbuildinfo"
   },
-  "include": ["src", "tests"]
+  "include": ["src", "tests", "benches"]
 }
