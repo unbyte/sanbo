@@ -6,7 +6,18 @@ on:
 
 jobs:
   check:
+    name: ${{ matrix.name }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Code quality / Lint
+            script: check:lint
+          - name: Code quality / Types
+            script: check:types
+          - name: Runtime quality / Tests
+            script: test
     steps:
       - uses: actions/checkout@v6
       - uses: pnpm/action-setup@v6
@@ -15,4 +26,4 @@ jobs:
           node-version: lts/*
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm check
+      - run: pnpm run ${{ matrix.script }}
