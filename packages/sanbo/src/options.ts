@@ -15,7 +15,7 @@ export interface SandboxOptions {
   maxStackBytes?: number
   /** Maximum UTF-8 size of the original module. Defaults to 256 KiB. */
   maxSourceBytes?: number
-  /** Budget per input, result, argument list, or host return, including structure. Defaults to 8 MiB. */
+  /** Budget per input, globals record, result, argument list, or host return. Defaults to 8 MiB. */
   maxValueBytes?: number
   /** Total host calls a guest can start, including failed calls. Defaults to 256. */
   maxHostCalls?: number

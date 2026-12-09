@@ -36,6 +36,7 @@ const setupSource = `(() => {
   const kindOf = Map.prototype.get.bind(kinds)
   const setPrototype = Object.setPrototypeOf
   const define = Object.defineProperty
+  const defineGlobal = Reflect.defineProperty.bind(Reflect, globalThis)
   const hidden = (target, key, value) => define(target, key, {
     __proto__: null, value, writable: true, configurable: true,
   })
@@ -45,6 +46,9 @@ const setupSource = `(() => {
     .map(([flag, key]) => [flag, getter(RegExp.prototype, key)])
   return {
     host: Object.create(null),
+    setGlobal: (name, value) => defineGlobal(name, {
+      __proto__: null, value, writable: true, configurable: true, enumerable: true,
+    }),
     objectPrototype: Object.prototype,
     rangeError: RangeError.prototype,
     internalError: InternalError.prototype,

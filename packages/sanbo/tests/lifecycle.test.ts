@@ -184,6 +184,21 @@ it('bounds source, guest heap and stack, and aggregate value sizes', async () =>
   expect(await sandbox.run({ source: 'export default () => 1' })).toBe(1)
 })
 
+it('applies the value budget to all globals and shares the call budget with host methods', async () => {
+  const sandbox = sandboxForTest({ maxValueBytes: 64, maxHostCalls: 1 })
+  const source = 'export default () => 42'
+  await expect(
+    sandbox.run({ source, globals: { a: new Uint8Array(32), b: new Uint8Array(32) } }),
+  ).rejects.toMatchObject({ code: 'RESOURCE_LIMIT' })
+  await expect(
+    sandbox.run({
+      source: 'export default async (_, host) => { await first(); return host.second() }',
+      globals: { first: () => 1 },
+      host: { second: () => 2 },
+    }),
+  ).rejects.toMatchObject({ code: 'RESOURCE_LIMIT' })
+})
+
 it('rejects an input the guest cannot allocate before calling the entry point', async () => {
   const sandbox = sandboxForTest({ memoryLimitBytes: 1024 * 1024 })
   const input = { bytes: new Uint8Array(2 * 1024 * 1024) }

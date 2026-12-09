@@ -4,7 +4,7 @@ import { kTransferable, kValue, Tinypool } from 'tinypool'
 import { SandboxError } from './error'
 import { restoreErrors } from './error-value'
 import { compileModule, createGuest, guestException, initializeGuest } from './guest'
-import { readGuestValue, writeGuestUtf8, writeGuestValue } from './guest-value'
+import { readGuestValue, setGuestGlobal, writeGuestUtf8, writeGuestValue } from './guest-value'
 import type { HostReply, HostRequest, Invocation, Outcome } from './protocol'
 import { dataProperty } from './value'
 
@@ -12,8 +12,10 @@ export default async function execute({
   source,
   input,
   inputJson,
-  errors: inputErrors,
+  errors: invocationErrors,
+  globals,
   names,
+  hostCount,
   limits,
   port,
 }: Invocation) {
@@ -36,6 +38,12 @@ export default async function execute({
     using setup = initializeGuest(vm)
     const bytecode = compileModule(vm, source)
     const host = setup.getProp('host')
+    restoreErrors(invocationErrors)
+    if (globals) {
+      for (const [name, value] of Object.entries(globals)) {
+        vm.withScope(() => setGuestGlobal(vm, setup, name, writeGuestValue(vm, setup, value)))
+      }
+    }
     const pending = new Map<number, Deferred>()
     const replies = port && on(port, 'message')
     let calls = 0
@@ -74,7 +82,8 @@ export default async function execute({
       for (const [index, name] of names.entries()) {
         vm.withScope(() => {
           const handler = vm.callFunction(bind, vm.undefined, dispatch, vm.newNumber(index))
-          host.defineProp(vm.newString(name), handler, dataProperty)
+          if (index < hostCount) host.defineProp(vm.newString(name), handler, dataProperty)
+          else setGuestGlobal(vm, setup, name, handler)
         })
       }
     }
@@ -126,7 +135,6 @@ export default async function execute({
     const entry = module.getProp('default')
     if (!entry.isFunction)
       throw new SandboxError('ENTRY_POINT', 'Expected a callable default export')
-    restoreErrors(inputErrors)
     const guestInput = inputJson ? writeGuestUtf8(vm, inputJson) : writeGuestValue(vm, setup, input)
     const invocation = guestInput.consume((value) =>
       vm.callFunction(

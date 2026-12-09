@@ -70,7 +70,27 @@ function isRecordPrototype(prototype: object | null) {
   )
 }
 
-export function copyValue(input: unknown, limit: number, root: string) {
+type FunctionBinding = [string, (...args: never[]) => unknown]
+
+export function copyGlobals(input: unknown, limit: number, bindings: FunctionBinding[]) {
+  if (
+    !input ||
+    typeof input !== 'object' ||
+    types.isProxy(input) ||
+    !isRecordPrototype(Object.getPrototypeOf(input))
+  ) {
+    invalidValue('globals', 'expected a plain record')
+  }
+  const { value, buffers, errors } = copyValue(input, limit, 'globals', bindings)
+  return { value: value as Record<string, SandboxValue>, buffers, errors }
+}
+
+export function copyValue(
+  input: unknown,
+  limit: number,
+  root: string,
+  globalFunctions?: FunctionBinding[],
+) {
   const budget = new ValueBudget(limit)
   const ancestors = new Set<object>()
   const buffers: ArrayBuffer[] = []
@@ -172,6 +192,11 @@ export function copyValue(input: unknown, limit: number, root: string) {
       if (!('value' in descriptor)) invalidValue(child, 'expected a data property')
       if (array && !isArrayIndex(key)) invalidValue(child, 'expected an array index')
       if (!array) budget.charge(Buffer.byteLength(key), child)
+      if (globalFunctions && value === input && typeof descriptor.value === 'function') {
+        budget.charge(1, child)
+        globalFunctions.push([key, descriptor.value])
+        continue
+      }
       Object.defineProperty(result, key, { ...dataProperty, value: copy(descriptor.value, child) })
     }
     fields += enumerable

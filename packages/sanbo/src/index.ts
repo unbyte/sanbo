@@ -6,7 +6,7 @@ import { restoreErrors } from './error-value'
 import { serveHost } from './host'
 import { resolveOptions, type SandboxOptions } from './options'
 import type { Invocation, Outcome } from './protocol'
-import { copyInput, type SandboxValue } from './value'
+import { copyGlobals, copyInput, type SandboxValue } from './value'
 
 export { SandboxError, type SandboxErrorCode } from './error'
 export type { SandboxOptions } from './options'
@@ -21,6 +21,9 @@ export interface HostContext {
 /** Type a host handler's guest arguments as a tuple, for example `HostFunction<[sku: string]>`. */
 export type HostFunction<Args extends unknown[]> = (...args: [...Args, HostContext]) => unknown
 
+// biome-ignore lint/suspicious/noExplicitAny: each handler accepts its own guest argument list
+type HostHandler = (...args: any[]) => unknown
+
 /** One call to a self-contained JavaScript or erasable TypeScript module. */
 export interface RunOptions {
   /** Module source with a callable default export accepting `(input, host)`. */
@@ -31,8 +34,13 @@ export interface RunOptions {
    * Per-call handlers, exposed as async functions in the guest. Each receives the guest arguments
    * followed by a {@link HostContext}. A thrown error sends up to 1024 message characters to the guest.
    */
-  // biome-ignore lint/suspicious/noExplicitAny: each handler accepts its own guest argument list
-  host?: Record<string, (...args: any[]) => unknown>
+  host?: Record<string, HostHandler>
+  /**
+   * Names installed on the guest's global object before the module runs. Values are copied.
+   * Top-level functions are async in the guest and receive a {@link HostContext} on the host.
+   * Redefining a non-configurable global rejects the call with `ENTRY_POINT`.
+   */
+  globals?: Record<string, SandboxValue | HostHandler>
   /** Stops the guest and signals any outstanding host work. */
   signal?: AbortSignal
 }
@@ -94,7 +102,7 @@ export function createSandbox(options: SandboxOptions = {}): Sandbox {
   }
 
   return {
-    async run<Result>({ source, input, host, signal }: RunOptions) {
+    async run<Result>({ source, input, host, globals, signal }: RunOptions) {
       if (closing) throw new SandboxError('CLOSED', 'Sandbox is closed')
       if (signal?.aborted) throw new SandboxError('CANCELLED', 'Invocation was cancelled')
       if (active + restarting.size >= limits.maxWorkers)
@@ -119,11 +127,16 @@ export function createSandbox(options: SandboxOptions = {}): Sandbox {
         }
         const { value, json, buffers, errors } = copyInput(input, limits.maxValueBytes)
         const bindings = Object.entries(host ?? {})
-        const transferList: Transferable[] = [...buffers]
+        if (bindings.some(([, handler]) => typeof handler !== 'function')) {
+          throw new SandboxError('ENTRY_POINT', 'Each host binding must be a function')
+        }
+        const hostCount = bindings.length
+        const globalData =
+          globals === undefined ? undefined : copyGlobals(globals, limits.maxValueBytes, bindings)
+        const transferList: Transferable[] = globalData
+          ? buffers.concat(globalData.buffers)
+          : buffers
         if (bindings.length) {
-          if (bindings.some(([, handler]) => typeof handler !== 'function')) {
-            throw new SandboxError('ENTRY_POINT', 'Each host binding must be a function')
-          }
           channel = new MessageChannel()
           serveHost(
             channel.port1,
@@ -137,8 +150,10 @@ export function createSandbox(options: SandboxOptions = {}): Sandbox {
           source,
           input: value,
           inputJson: json,
-          errors,
+          errors: globalData?.errors ? globalData.errors.concat(errors ?? []) : errors,
+          globals: globalData?.value,
           names: bindings.map(([name]) => name),
+          hostCount,
           limits,
           port: channel?.port2,
         }

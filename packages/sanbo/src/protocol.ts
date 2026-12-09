@@ -9,8 +9,10 @@ export interface Invocation {
   input: SandboxValue
   inputJson?: ArrayBuffer
   errors?: ErrorDetails[]
+  globals?: Record<string, SandboxValue>
   limits: Required<SandboxOptions>
   names: string[]
+  hostCount: number
   port?: MessagePort
 }
 

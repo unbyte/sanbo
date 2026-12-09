@@ -11,6 +11,23 @@ function allocated(handle: JSValueHandle) {
   return handle
 }
 
+export function setGuestGlobal(
+  vm: QuickJS,
+  setup: JSValueHandle,
+  name: string,
+  value: JSValueHandle,
+) {
+  const defined = vm.callFunction(
+    setup.getProp('setGlobal'),
+    vm.undefined,
+    allocated(vm.newString(name)),
+    value,
+  )
+  if (!defined.toBoolean()) {
+    throw new SandboxError('ENTRY_POINT', `Cannot redefine guest global ${JSON.stringify(name)}`)
+  }
+}
+
 export function writeGuestUtf8(vm: QuickJS, buffer: ArrayBuffer) {
   const engine = vm._getExports()
   const size = buffer.byteLength

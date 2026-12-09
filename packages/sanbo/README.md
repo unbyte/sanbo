@@ -10,12 +10,12 @@ const inventory = new Map([['tea', 12]])
 
 try {
   const canFillOrder = await sandbox.run({
-    source: `export default async ({ sku, quantity }, host) => {
-      const available = await host.stock(sku)
+    source: `export default async ({ sku, quantity }) => {
+      const available = await stock(sku)
       return available >= quantity
     }`,
     input: { sku: 'tea', quantity: 3 },
-    host: { stock: (sku) => inventory.get(sku) ?? 0 },
+    globals: { stock: (sku) => inventory.get(sku) ?? 0 },
   })
   console.log(canFillOrder)
 } finally {
@@ -29,7 +29,17 @@ The example prints `true`. The guest receives the order as input and can ask for
 
 Pass `source` as a self-contained ES module whose default export accepts `(input, host)`. It can return a value or a promise. TypeScript source can use erasable syntax such as type annotations and interfaces. The host requires Node.js 22.13 or later on the 22.x line, or 23.2 or later.
 
-Supply application functions through `host` on each call. Inside the guest, every host function returns a promise, even when the handler returns a value synchronously. Await outstanding host calls before the guest returns. Each handler receives the guest's arguments followed by a context with an `AbortSignal` for cancellable I/O.
+Pass named values and functions in `globals` to use them anywhere in the guest module, including during module initialization. The stock check above can live in its own `stock-rule.ts` file. Declare the host function's type for the guest's TypeScript checker and pass the file's text as `source`.
+
+```ts
+declare function stock(sku: string): Promise<number>
+
+export default async function canFillOrder(order: { sku: string; quantity: number }) {
+  return (await stock(order.sku)) >= order.quantity
+}
+```
+
+Global values are copied for each call. A top-level function in `globals` is exposed as an async host function. To group handlers under the default export's second argument, pass them in `host`. Both forms return promises in the guest and share the same call limits. Await outstanding host calls before returning. Each handler receives the guest's arguments followed by a context with an `AbortSignal` for cancellable I/O.
 
 ## Passing values
 
@@ -37,6 +47,8 @@ Inputs, results, and host function arguments and return values are copied. A gue
 
 ## Capacity and deadlines
 
-Set `maxWorkers` on `createSandbox` to limit concurrent calls. When every worker is busy or restarting, `run` rejects immediately with `CAPACITY`. A call defaults to a 10-second deadline including host I/O, a one-second guest execution budget, and a 32 MiB QuickJS heap. Pass a `signal` to `run` to cancel an individual call. When the application is finished, `await sandbox.close()` waits for accepted calls and releases the workers.
+Set `memoryLimitBytes` and `maxStackBytes` on `createSandbox` to size each QuickJS VM. The heap defaults to 32 MiB and the stack to 256 KiB. The maximum supported stack is 512 KiB.
+
+Set `maxWorkers` to limit concurrent calls. When every worker is busy or restarting, `run` rejects immediately with `CAPACITY`. A call defaults to a 10-second deadline including host I/O and a one-second guest execution budget. Pass a `signal` to `run` to cancel an individual call. When the application is finished, `await sandbox.close()` waits for accepted calls and releases the workers.
 
 The benchmarks compare Sanbo with `run` on host calls, byte transfers, and a 10,002-node document edited in QuickJS and returned to the host. [Workloads and results](https://github.com/unbyte/sanbo/blob/main/packages/sanbo/benches/README.md)

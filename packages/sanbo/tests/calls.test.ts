@@ -48,6 +48,70 @@ describe('sandbox calls', () => {
     }
   })
 
+  it('makes per-call globals available to module initialization and typed helpers', async () => {
+    const source = `
+      declare function price(sku: string): Promise<number>
+      declare const cart: { sku: string; quantity: number }
+      const unitPrice = await price(cart.sku)
+      function total() { return ++cart.quantity * unitPrice }
+      export default async (_, host) => [total(), await host.price()]
+    `
+    const cart = { sku: 'tea', quantity: 2 }
+    const quote = (cents: number) =>
+      sandbox.run({
+        source,
+        globals: {
+          cart,
+          price: (sku: string, { signal }) => {
+            expect(sku).toBe('tea')
+            expect(signal).toBeInstanceOf(AbortSignal)
+            return cents
+          },
+        },
+        host: { price: () => 5 },
+      })
+    expect(await Promise.all([quote(10), quote(20)])).toEqual([
+      [30, 5],
+      [60, 5],
+    ])
+    expect(cart.quantity).toBe(2)
+    expect(
+      await sandbox.run({ source: 'export default () => [typeof cart, typeof price]' }),
+    ).toEqual(['undefined', 'undefined'])
+  })
+
+  it('copies binary and error globals and handles special property names', async () => {
+    const bytes = Uint8Array.of(1, 2, 3)
+    const problem = new AggregateError([new Error('missing')], 'failed')
+    const result = await sandbox.run({
+      source: `export default () => [++data[0], data.byteLength, problem.errors[0].message,
+        globalThis['__proto__'], Object.hasOwn(globalThis, '__proto__')]`,
+      globals: { data: bytes.subarray(1), problem, ['__proto__']: 'field' },
+    })
+    expect(result).toEqual([3, 2, 'missing', 'field', true])
+    expect(bytes).toEqual(Uint8Array.of(1, 2, 3))
+    await expect(
+      sandbox.run({ source: 'export default () => 0', globals: { Infinity: 1 } }),
+    ).rejects.toMatchObject({ code: 'ENTRY_POINT', message: expect.stringContaining('Infinity') })
+  })
+
+  it('rejects global accessors without reading them', async () => {
+    let reads = 0
+    const globals = {
+      get price() {
+        reads++
+        return 25
+      },
+    }
+    await expect(
+      sandbox.run({ source: 'export default () => price', globals }),
+    ).rejects.toMatchObject({
+      code: 'SERIALIZATION',
+      message: expect.stringContaining('globals.price'),
+    })
+    expect(reads).toBe(0)
+  })
+
   it('copies nested bytes and sliced views through every boundary', async () => {
     const bytes = Uint8Array.from({ length: 1000 }, (_, i) => i)
     const result = await sandbox.run({
