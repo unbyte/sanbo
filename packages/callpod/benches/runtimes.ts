@@ -40,7 +40,7 @@ export function prepare({ entry, input, host, encodeInput }: GuestCall) {
   }
 
   return {
-    sanbo: {
+    callpod: {
       source: `export default ${entry}`,
       get input() {
         return readInput()
@@ -56,7 +56,7 @@ export function prepare({ entry, input, host, encodeInput }: GuestCall) {
 }
 
 export async function loadRuntime(name: string): Promise<(maxWorkers: number) => Runtime> {
-  if (name === 'sanbo') {
+  if (name === 'callpod') {
     const { createSandbox } = await import('../src/index.ts')
     return (maxWorkers) => {
       const sandbox = createSandbox({
@@ -66,7 +66,7 @@ export async function loadRuntime(name: string): Promise<(maxWorkers: number) =>
         timeoutMs,
         cpuTimeoutMs,
       })
-      return { call: (task) => sandbox.run(task.sanbo), close: () => sandbox.close() }
+      return { call: (task) => sandbox.run(task.callpod), close: () => sandbox.close() }
     }
   }
   if (name === 'run') {

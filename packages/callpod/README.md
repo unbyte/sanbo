@@ -1,9 +1,9 @@
-# sanbo
+# callpod
 
 Run JavaScript and TypeScript functions in isolated QuickJS VMs from Node.js. Each call starts with fresh guest state. The sandbox reuses Node.js worker threads across calls.
 
 ```js
-import { createSandbox } from 'sanbo'
+import { createSandbox } from 'callpod'
 
 const sandbox = createSandbox()
 const inventory = new Map([['tea', 12]])
@@ -77,4 +77,4 @@ Set `memoryLimitBytes` and `maxStackBytes` on `createSandbox` to size each Quick
 
 Set `maxWorkers` to limit concurrent calls. When every worker is busy or restarting, `run` rejects immediately with `CAPACITY`. A call defaults to a 10-second deadline including host I/O and a one-second guest execution budget. Pass a `signal` to `run` to cancel an individual call. When the application is finished, `await sandbox.close()` waits for accepted calls and releases the workers.
 
-The benchmarks compare Sanbo with `run` on host calls, byte transfers, and a 10,002-node document edited in QuickJS and returned to the host. [Workloads and results](https://github.com/unbyte/sanbo/blob/main/packages/sanbo/benches/README.md)
+The benchmarks compare callpod with `run` on host calls, byte transfers, and a 10,002-node document edited in QuickJS and returned to the host. [Workloads and results](https://github.com/unbyte/callpod/blob/main/packages/callpod/benches/README.md)

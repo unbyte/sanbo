@@ -50,7 +50,7 @@ export default async function execute({
     let calls = 0
 
     if (port) {
-      const dispatch = vm.newFunction('sanbo:dispatch', (binding, args) => {
+      const dispatch = vm.newFunction('callpod:dispatch', (binding, args) => {
         try {
           checkExecution()
           if (calls >= limits.maxHostCalls || pending.size >= limits.maxPendingHostCalls) {

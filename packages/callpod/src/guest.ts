@@ -97,7 +97,7 @@ const setupSource = `(() => {
 let setupBytecode: Uint8Array | undefined
 
 export function initializeGuest(vm: QuickJS) {
-  setupBytecode ??= vm.compile(setupSource, 'sanbo-setup.js')
+  setupBytecode ??= vm.compile(setupSource, 'callpod-setup.js')
   return vm.evalBytecode(setupBytecode)
 }
 

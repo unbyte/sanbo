@@ -1,5 +1,5 @@
 {
-  "name": "sanbo",
+  "name": "callpod",
   "version": "0.0.1",
   "description": "Run JavaScript and TypeScript functions in isolated QuickJS VMs from Node.js.",
   "type": "module",
@@ -15,14 +15,14 @@
     "url": "https://github.com/unbyte"
   },
   "license": "MIT",
-  "homepage": "https://github.com/unbyte/sanbo#readme",
+  "homepage": "https://github.com/unbyte/callpod#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/unbyte/sanbo.git",
-    "directory": "packages/sanbo"
+    "url": "git+https://github.com/unbyte/callpod.git",
+    "directory": "packages/callpod"
   },
   "bugs": {
-    "url": "https://github.com/unbyte/sanbo/issues"
+    "url": "https://github.com/unbyte/callpod/issues"
   },
   "keywords": [
     "quickjs",

@@ -7,7 +7,7 @@ import { domRoundTrips, domWorkloads } from './dom'
 import { loadRuntime, prepare } from './runtimes'
 import { workloads } from './workloads'
 
-const names = ['sanbo', 'run'] as const
+const names = ['callpod', 'run'] as const
 type RuntimeName = (typeof names)[number]
 const exec = promisify(execFile)
 const probeFile = fileURLToPath(new URL('./probe.ts', import.meta.url))
