@@ -29,7 +29,7 @@ The example prints `true`. The guest receives the order as input and can ask for
 
 Pass `source` as a self-contained ES module whose default export accepts `(input, host)`. It can return a value or a promise. TypeScript source can use erasable syntax such as type annotations and interfaces. The host requires Node.js 22.13 or later on the 22.x line, or 23.2 or later.
 
-Pass named values and functions in `globals` to use them anywhere in the guest module, including during module initialization. The stock check above can live in its own `stock-rule.ts` file. Declare the host function's type for the guest's TypeScript checker and pass the file's text as `source`.
+Pass named values and functions in `globals` to use them anywhere in the guest module, including during module initialization. The stock check above can live in its own `stock-rule.ts` file. Declare the host function's type for the guest's TypeScript checker and pass the file's text as `source`. Set `filename` to `stock-rule.ts` so compile errors and guest stack frames identify the file.
 
 ```ts
 declare function stock(sku: string): Promise<number>

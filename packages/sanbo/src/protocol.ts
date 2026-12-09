@@ -6,6 +6,7 @@ import type { SandboxValue } from './value'
 
 export interface Invocation {
   source: string
+  filename: string
   input: SandboxValue
   inputJson?: ArrayBuffer
   errors?: ErrorDetails[]

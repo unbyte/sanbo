@@ -28,6 +28,8 @@ type HostHandler = (...args: any[]) => unknown
 export interface RunOptions {
   /** Module source with a callable default export accepting `(input, host)`. */
   source: string
+  /** Source name used in compile errors and guest stack frames. Defaults to `guest.ts`. */
+  filename?: string
   /** A {@link SandboxValue} copied into the guest. Omission passes `undefined`. */
   input?: unknown
   /**
@@ -103,7 +105,7 @@ export function createSandbox(options: SandboxOptions = {}): Sandbox {
   }
 
   return {
-    async run<Result>({ source, input, host, globals, signal }: RunOptions) {
+    async run<Result>({ source, filename = 'guest.ts', input, host, globals, signal }: RunOptions) {
       if (closing) throw new SandboxError('CLOSED', 'Sandbox is closed')
       if (signal?.aborted) throw new SandboxError('CANCELLED', 'Invocation was cancelled')
       if (active + restarting.size >= limits.maxWorkers)
@@ -123,6 +125,9 @@ export function createSandbox(options: SandboxOptions = {}): Sandbox {
       try {
         if (typeof source !== 'string')
           throw new SandboxError('SOURCE', 'Expected module source text')
+        if (typeof filename !== 'string' || !filename.length || /[\0\r\n]/.test(filename)) {
+          throw new SandboxError('SOURCE', 'Expected a nonempty, single-line filename without NUL')
+        }
         if (Buffer.byteLength(source) > limits.maxSourceBytes) {
           throw new SandboxError('RESOURCE_LIMIT', 'Module exceeds the source size limit')
         }
@@ -149,6 +154,7 @@ export function createSandbox(options: SandboxOptions = {}): Sandbox {
         }
         const task: Invocation = {
           source,
+          filename,
           input: value,
           inputJson: json,
           errors: globalData?.errors ? globalData.errors.concat(errors ?? []) : errors,

@@ -106,27 +106,28 @@ const modules = new Map<string, Uint8Array>()
 let cacheBytes = 0
 const maxCacheBytes = 4 * 1024 * 1024
 
-export function compileModule(vm: QuickJS, source: string) {
-  const hit = modules.get(source)
+export function compileModule(vm: QuickJS, source: string, filename: string) {
+  const key = `${filename}\0${source}`
+  const hit = modules.get(key)
   if (hit) {
-    modules.delete(source)
-    modules.set(source, hit)
+    modules.delete(key)
+    modules.set(key, hit)
     return hit
   }
 
   let bytecode: Uint8Array
   try {
-    bytecode = vm.compile(stripTypeScriptTypes(source), 'guest.ts', EvalFlags.TYPE_MODULE)
+    bytecode = vm.compile(stripTypeScriptTypes(source), filename, EvalFlags.TYPE_MODULE)
   } catch (error) {
     const message = error instanceof Error ? error.message.slice(0, 1024) : 'Invalid source'
     if (/InternalError: (out of memory|stack overflow)/.test(message)) {
       throw new SandboxError('RESOURCE_LIMIT', message)
     }
-    throw new SandboxError('SOURCE', message)
+    throw new SandboxError('SOURCE', `${filename}: ${message}`)
   }
-  const size = Buffer.byteLength(source) + bytecode.byteLength
+  const size = Buffer.byteLength(key) + bytecode.byteLength
   if (size <= maxCacheBytes) {
-    modules.set(source, bytecode)
+    modules.set(key, bytecode)
     cacheBytes += size
     for (const [key, bytes] of modules) {
       if (cacheBytes <= maxCacheBytes && modules.size <= 128) break
@@ -137,7 +138,22 @@ export function compileModule(vm: QuickJS, source: string) {
   return bytecode
 }
 
-export function guestException(vm: QuickJS, setup: JSValueHandle, reason: JSValueHandle) {
+export class GuestError extends SandboxError {
+  constructor(
+    code: 'RESOURCE_LIMIT' | 'EXECUTION',
+    message: string,
+    readonly frames: string,
+  ) {
+    super(code, message)
+  }
+}
+
+export function guestException(
+  vm: QuickJS,
+  setup: JSValueHandle,
+  reason: JSValueHandle,
+  filename: string,
+) {
   return vm.withScope(() => {
     const details = vm.callFunction(
       setup.getProp('describe'),
@@ -150,14 +166,13 @@ export function guestException(vm: QuickJS, setup: JSValueHandle, reason: JSValu
       .getProp('1')
       .toString()
       .split('\n')
-      .filter((line) => /guest\.ts:\d+/.test(line))
+      .filter((line) => /^\s+at /.test(line) && line.includes(`(${filename}:`))
+      .join('\n')
     const prototype = reason.isError ? reason.getPrototypeOf().identity : undefined
     const resource =
       (message === 'out of memory' && prototype === setup.getProp('internalError').identity) ||
       (message === 'Maximum call stack size exceeded' &&
         prototype === setup.getProp('rangeError').identity)
-    const error = new SandboxError(resource ? 'RESOURCE_LIMIT' : 'EXECUTION', message)
-    error.stack = [`${error.name}: ${message}`, ...frames].join('\n')
-    return error
+    return new GuestError(resource ? 'RESOURCE_LIMIT' : 'EXECUTION', message, frames)
   })
 }

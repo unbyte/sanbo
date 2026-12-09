@@ -3,13 +3,14 @@ import type { Deferred, JSValueHandle } from 'quickjs-wasi'
 import { kTransferable, kValue, Tinypool } from 'tinypool'
 import { SandboxError } from './error'
 import { restoreErrors } from './error-value'
-import { compileModule, createGuest, guestException, initializeGuest } from './guest'
+import { compileModule, createGuest, GuestError, guestException, initializeGuest } from './guest'
 import { readGuestValue, setGuestGlobal, writeGuestUtf8, writeGuestValue } from './guest-value'
 import type { HostReply, HostRequest, Invocation, Outcome } from './protocol'
 import { dataProperty } from './value'
 
 export default async function execute({
   source,
+  filename,
   input,
   inputJson,
   errors: invocationErrors,
@@ -36,7 +37,7 @@ export default async function execute({
   try {
     using vm = await createGuest(limits, interrupted)
     using setup = initializeGuest(vm)
-    const bytecode = compileModule(vm, source)
+    const bytecode = compileModule(vm, source, filename)
     const host = setup.getProp('host')
     restoreErrors(invocationErrors)
     if (globals) {
@@ -96,7 +97,7 @@ export default async function execute({
         const engine = vm._getExports()
         if (engine.qjs_is_job_pending()) {
           if (engine.qjs_execute_pending_job() < 0)
-            throw guestException(vm, setup, vm.getException())
+            throw guestException(vm, setup, vm.getException(), filename)
           continue
         }
 
@@ -126,7 +127,7 @@ export default async function execute({
       if (pending.size > 0) {
         throw new SandboxError('HOST_CALL_LIFECYCLE', 'Guest finished with outstanding host calls')
       }
-      if ('error' in result) throw guestException(vm, setup, result.error)
+      if ('error' in result) throw guestException(vm, setup, result.error, filename)
       return result.value
     }
 
@@ -164,13 +165,7 @@ export default async function execute({
       ok: false,
       code: cause.code,
       message: cause.message,
-      stack:
-        cause.code === 'EXECUTION' || cause.code === 'RESOURCE_LIMIT'
-          ? cause.stack
-              ?.split('\n')
-              .filter((line) => /^\s+at .*guest\.ts:\d+/.test(line))
-              .join('\n')
-          : undefined,
+      stack: cause instanceof GuestError ? cause.frames : undefined,
     } satisfies Outcome
   } finally {
     port?.close()

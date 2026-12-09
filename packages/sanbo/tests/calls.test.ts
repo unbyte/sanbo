@@ -223,12 +223,25 @@ export default async function fail(n: N) {
   await Promise.resolve()
   throw new Error("bad input")
 }`
-    const error = await sandbox.run({ source }).catch((error) => error)
-    expect(error).toBeInstanceOf(SandboxError)
-    expect(error).toMatchObject({
-      code: 'EXECUTION',
-      message: 'bad input',
-      stack: expect.stringContaining('guest.ts:4:'),
+    for (const filename of [
+      undefined,
+      'rules/stock [us].ts',
+      'rules/price.ts',
+      'rules/stock [us].ts',
+    ]) {
+      const error = await sandbox.run({ source, filename }).catch((error) => error)
+      expect(error).toBeInstanceOf(SandboxError)
+      expect(error).toMatchObject({
+        code: 'EXECUTION',
+        message: 'bad input',
+        stack: expect.stringContaining(`${filename ?? 'guest.ts'}:4:`),
+      })
+    }
+    await expect(
+      sandbox.run({ source: 'export default (', filename: 'rules/invalid.ts' }),
+    ).rejects.toMatchObject({
+      code: 'SOURCE',
+      message: expect.stringContaining('rules/invalid.ts'),
     })
   })
 
