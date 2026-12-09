@@ -41,9 +41,35 @@ export default async function canFillOrder(order: { sku: string; quantity: numbe
 
 Global values are copied for each call. A top-level function in `globals` is exposed as an async host function. To group handlers under the default export's second argument, pass them in `host`. Both forms return promises in the guest and share the same call limits. Await outstanding host calls before returning. Each handler receives the guest's arguments followed by a context with an `AbortSignal` for cancellable I/O.
 
+## Guest environment
+
+QuickJS provides JavaScript built-ins such as `Date`, `Map`, and `Promise`. The application supplies capabilities such as logging, timers, and network access. For example, this guest writes one message through the host's console. Awaiting `log` lets the handler finish before the guest returns.
+
+```js
+await sandbox.run({
+  source: "export default async () => { await log('order checked') }",
+  globals: { log: (message) => console.log(message) },
+})
+```
+
+Bundle runtime imports into the source when a guest spans multiple files. Type-only imports are erased along with the other TypeScript annotations.
+
 ## Passing values
 
 Inputs, results, and host function arguments and return values are copied. A guest can edit a tree of records and return it while the caller retains the original. Supported values include strings, numbers, booleans, `null`, `undefined`, bigints, arrays, plain records, `Date`, `RegExp`, `Map`, `Set`, `Error`, `AggregateError`, `ArrayBuffer`, and `Uint8Array`. A sliced byte view carries only its visible bytes. Cycles reject the call with a `SandboxError` whose `code` is `SERIALIZATION`.
+
+For a virtual DOM tree made entirely of JSON data, returning JSON text can reduce the time spent copying the edited tree out of QuickJS. The guest chooses the representation. Returning the object directly preserves values such as `Map` and `undefined`. To use JSON, encode the result in the guest and decode it on the host.
+
+```ts
+const text = await sandbox.run<string>({
+  input: { tag: 'html', attributes: {} },
+  source: `export default tree => {
+    tree.attributes.lang = 'en'
+    return JSON.stringify(tree)
+  }`,
+})
+const editedTree = JSON.parse(text)
+```
 
 ## Capacity and deadlines
 
