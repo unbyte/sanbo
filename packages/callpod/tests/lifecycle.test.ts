@@ -35,6 +35,64 @@ it('rejects excess work immediately and drains admitted calls before closing', a
   await closed
 })
 
+it.each([2000, Infinity])(
+  'drains queued calls in order with queueTimeoutMs=%s',
+  async (queueTimeoutMs) => {
+    const sandbox = sandboxForTest({ queueTimeoutMs })
+    const release = Promise.withResolvers<void>()
+    const order: number[] = []
+    const record = async (value: number) => {
+      order.push(value)
+      if (value === 1) await release.promise
+      return value
+    }
+    const run = (input: { value: number }, signal?: AbortSignal) =>
+      sandbox.run({
+        source: 'export default input => record(input.value)',
+        globals: { record },
+        input,
+        signal,
+      })
+
+    const first = run({ value: 1 })
+    const controller = new AbortController()
+    const cancelled = run({ value: 2 }, controller.signal)
+    const input = { value: 3 }
+    const third = run(input)
+    input.value = 99
+    const fourth = run({ value: 4 })
+    const closed = sandbox.close()
+    controller.abort()
+    await expect(cancelled).rejects.toMatchObject({ code: 'CANCELLED' })
+    await expect(run(input)).rejects.toMatchObject({ code: 'CLOSED' })
+    release.resolve()
+    expect(await Promise.all([first, third, fourth])).toEqual([1, 3, 4])
+    await closed
+    expect(order).toEqual([1, 3, 4])
+  },
+)
+
+it('rejects an expired wait with CAPACITY and skips its guest when the worker is free', async () => {
+  const sandbox = sandboxForTest({ queueTimeoutMs: 25 })
+  const release = Promise.withResolvers<number>()
+  const first = sandbox.run({
+    source: 'export default () => wait()',
+    globals: { wait: () => release.promise },
+  })
+  let calls = 0
+  const options = { source: 'export default () => count()', globals: { count: () => ++calls } }
+  await expect(sandbox.run(options)).rejects.toMatchObject({ code: 'CAPACITY' })
+  release.resolve(7)
+  expect(await first).toBe(7)
+  expect(await sandbox.run(options)).toBe(1)
+})
+
+it('validates queueTimeoutMs as a timer duration or Infinity', () => {
+  for (const queueTimeoutMs of [-1, 1.5, NaN, -Infinity, 2 ** 31]) {
+    expect(() => sandboxForTest({ queueTimeoutMs })).toThrow(RangeError)
+  }
+})
+
 it('cancels before dispatch and replaces a running worker after cancellation', async () => {
   const sandbox = sandboxForTest({ cpuTimeoutMs: 5000 })
   const source = 'export default (_, h) => { h.started(); for (;;) {} }'
@@ -95,8 +153,8 @@ it('charges CPU time across guest turns and excludes host waits', async () => {
   ).rejects.toMatchObject({ code: 'CPU_TIMEOUT' })
 })
 
-it('enforces the wall deadline during I/O and ignores late replies', async () => {
-  const sandbox = sandboxForTest({ timeoutMs: 650 })
+it('enforces the wall deadline during I/O and gives the next call a fresh deadline on the replacement worker', async () => {
+  const sandbox = sandboxForTest({ timeoutMs: 650, queueTimeoutMs: Infinity })
   const started = Promise.withResolvers<AbortSignal>()
   const reply = Promise.withResolvers<number>()
   const running = sandbox.run({
@@ -108,10 +166,12 @@ it('enforces the wall deadline during I/O and ignores late replies', async () =>
       },
     },
   })
+  const next = sandbox.run({ source: 'export default () => 42' })
   const signal = await started.promise
   const closed = sandbox.close()
   await expect(running).rejects.toMatchObject({ code: 'TIMEOUT' })
   expect(signal.aborted).toBe(true)
+  expect(await next).toBe(42)
   await closed
   reply.resolve(17)
 })

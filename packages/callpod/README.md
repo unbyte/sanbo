@@ -75,6 +75,8 @@ const editedTree = JSON.parse(text)
 
 Set `memoryLimitBytes` and `maxStackBytes` on `createSandbox` to size each QuickJS VM. The heap defaults to 32 MiB and the stack to 256 KiB. The maximum supported stack is 512 KiB.
 
-Set `maxWorkers` to limit concurrent calls. When every worker is busy or restarting, `run` rejects immediately with `CAPACITY`. A call defaults to a 10-second deadline including host I/O and a one-second guest execution budget. Pass a `signal` to `run` to cancel an individual call. When the application is finished, `await sandbox.close()` waits for accepted calls and releases the workers.
+Set `maxWorkers` to limit concurrent calls. When every worker is busy or restarting, `queueTimeoutMs` controls how long a call waits for a worker. The default, `0`, rejects immediately with `CAPACITY`. For example, `createSandbox({ maxWorkers: 2, queueTimeoutMs: 500 })` lets excess calls wait up to 500 ms in arrival order. A wait that expires rejects with `CAPACITY`. Use `Infinity` to wait indefinitely.
+
+Once a call gets a worker, its `timeoutMs` deadline starts. It defaults to 10 seconds and includes host I/O. The guest execution budget defaults to one second. Pass a `signal` to `run` to cancel a queued or running call. When the application is finished, `await sandbox.close()` waits for queued and running calls to settle and releases the workers.
 
 The benchmarks compare callpod with `run` on host calls, byte transfers, and a 10,002-node document edited in QuickJS and returned to the host. [Workloads and results](https://github.com/unbyte/callpod/blob/main/packages/callpod/benches/README.md)

@@ -44,7 +44,7 @@ export interface RunOptions {
    * Redefining a non-configurable global rejects the call with `ENTRY_POINT`.
    */
   globals?: object | Record<string, SandboxValue | HostHandler>
-  /** Stops the guest and signals any outstanding host work. */
+  /** Cancels a queued call, or stops a running guest and signals its outstanding host work. */
   signal?: AbortSignal
 }
 
@@ -86,9 +86,54 @@ export function createSandbox(options: SandboxOptions = {}): Sandbox {
     maxQueue: 0,
   })
   const restarting = new Set<TinypoolWorker>()
+  const waiting = new Set<() => void>()
   let active = 0
+  let pending = 0
   let drained: (() => void) | undefined
   let closing: Promise<void> | undefined
+
+  function atCapacity() {
+    return active + restarting.size >= limits.maxWorkers
+  }
+
+  function admitWaiting() {
+    for (const admit of waiting) {
+      if (atCapacity()) break
+      admit()
+    }
+  }
+
+  function acquireWorker(controller: AbortController, start: () => void) {
+    if (!atCapacity()) {
+      start()
+      return
+    }
+    if (limits.queueTimeoutMs === 0)
+      throw new SandboxError('CAPACITY', 'All sandbox workers are busy')
+
+    const { promise, resolve } = Promise.withResolvers<void>()
+    const deadline = performance.now() + limits.queueTimeoutMs
+    function remove() {
+      if (!waiting.delete(admit)) return
+      clearTimeout(timer)
+      controller.signal.removeEventListener('abort', remove)
+      resolve()
+    }
+    function expire() {
+      controller.abort(new SandboxError('CAPACITY', 'Timed out waiting for a sandbox worker'))
+    }
+    function admit() {
+      if (performance.now() >= deadline) return expire()
+      start()
+      remove()
+    }
+    const timer = Number.isFinite(limits.queueTimeoutMs)
+      ? setTimeout(expire, limits.queueTimeoutMs)
+      : undefined
+    waiting.add(admit)
+    controller.signal.addEventListener('abort', remove, { once: true })
+    return { ready: promise, remove }
+  }
 
   function stop(controller: AbortController, reason: SandboxError) {
     if (controller.signal.aborted) return
@@ -99,8 +144,16 @@ export function createSandbox(options: SandboxOptions = {}): Sandbox {
     for (const worker of pool.threads) {
       if (before.has(worker)) continue
       restarting.add(worker)
-      worker.once('message', () => restarting.delete(worker))
-      worker.once('exit', () => restarting.delete(worker))
+      // An indefinitely queued call has no timer to keep the host alive during replacement.
+      worker.ref?.()
+      const ready = () => {
+        if (restarting.delete(worker)) {
+          worker.unref?.()
+          admitWaiting()
+        }
+      }
+      worker.once('message', ready)
+      worker.once('exit', ready)
     }
   }
 
@@ -108,16 +161,19 @@ export function createSandbox(options: SandboxOptions = {}): Sandbox {
     async run<Result>({ source, filename = 'guest.ts', input, host, globals, signal }: RunOptions) {
       if (closing) throw new SandboxError('CLOSED', 'Sandbox is closed')
       if (signal?.aborted) throw new SandboxError('CANCELLED', 'Invocation was cancelled')
-      if (active + restarting.size >= limits.maxWorkers)
-        throw new SandboxError('CAPACITY', 'All sandbox workers are busy')
-      active++
       const controller = new AbortController()
       const cancel = () =>
         stop(controller, new SandboxError('CANCELLED', 'Invocation was cancelled'))
       const timeout = () =>
         stop(controller, new SandboxError('TIMEOUT', 'Invocation exceeded its wall-clock deadline'))
-      const deadline = performance.now() + limits.timeoutMs
-      const timer = setTimeout(timeout, limits.timeoutMs)
+      let deadline = Infinity
+      let wallTimer: NodeJS.Timeout | undefined
+      const waiter = acquireWorker(controller, () => {
+        active++
+        deadline = performance.now() + limits.timeoutMs
+        wallTimer = setTimeout(timeout, limits.timeoutMs)
+      })
+      pending++
       signal?.addEventListener('abort', cancel, { once: true })
       const finished = new AbortController()
       let channel: MessageChannel | undefined
@@ -139,6 +195,10 @@ export function createSandbox(options: SandboxOptions = {}): Sandbox {
         const hostCount = bindings.length
         const globalData =
           globals === undefined ? undefined : copyGlobals(globals, limits.maxValueBytes, bindings)
+        if (waiter) {
+          await waiter.ready
+          controller.signal.throwIfAborted()
+        }
         const transferList: Transferable[] = globalData
           ? buffers.concat(globalData.buffers)
           : buffers
@@ -193,17 +253,22 @@ export function createSandbox(options: SandboxOptions = {}): Sandbox {
           error instanceof Error ? error.message : 'Worker failed',
         )
       } finally {
-        clearTimeout(timer)
+        waiter?.remove()
+        clearTimeout(wallTimer)
         signal?.removeEventListener('abort', cancel)
         channel?.port1.close()
         channel?.port2.close()
         finished.abort()
-        if (--active === 0) drained?.()
+        if (wallTimer) {
+          active--
+          admitWaiting()
+        }
+        if (--pending === 0) drained?.()
       }
     },
     close() {
       closing ??= (
-        active
+        pending
           ? new Promise<void>((resolve) => {
               drained = resolve
             })

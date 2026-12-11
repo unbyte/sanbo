@@ -5,6 +5,8 @@ import { MAX_STACK_SIZE } from 'quickjs-wasi'
 export interface SandboxOptions {
   /** Maximum concurrent calls. Busy or restarting workers occupy a slot. Defaults to at most four CPUs. */
   maxWorkers?: number
+  /** Maximum wait for a worker. Defaults to 0 (fail immediately). Infinity waits indefinitely. */
+  queueTimeoutMs?: number
   /** Total time from admission, including worker startup and host I/O. Defaults to 10 seconds. */
   timeoutMs?: number
   /** Time executing in the guest, excluding waits for host replies. Defaults to one second. */
@@ -26,6 +28,7 @@ export interface SandboxOptions {
 export function resolveOptions(options: SandboxOptions): Required<SandboxOptions> {
   const limits = {
     maxWorkers: options.maxWorkers ?? Math.min(4, availableParallelism()),
+    queueTimeoutMs: options.queueTimeoutMs ?? 0,
     timeoutMs: options.timeoutMs ?? 10_000,
     cpuTimeoutMs: options.cpuTimeoutMs ?? 1000,
     memoryLimitBytes: options.memoryLimitBytes ?? 32 * 1024 * 1024,
@@ -36,9 +39,14 @@ export function resolveOptions(options: SandboxOptions): Required<SandboxOptions
     maxPendingHostCalls: options.maxPendingHostCalls ?? 16,
   }
   for (const [name, value] of Object.entries(limits)) {
-    const minimum = name === 'maxHostCalls' || name === 'maxPendingHostCalls' ? 0 : 1
+    const queueTimeout = name === 'queueTimeoutMs'
+    if (queueTimeout && value === Infinity) continue
+    const minimum =
+      queueTimeout || name === 'maxHostCalls' || name === 'maxPendingHostCalls' ? 0 : 1
     if (!Number.isSafeInteger(value) || value < minimum || value > 0x7fffffff) {
-      throw new RangeError(`${name} must be an integer between ${minimum} and 2147483647`)
+      throw new RangeError(
+        `${name} must be an integer between ${minimum} and 2147483647${queueTimeout ? ' or Infinity' : ''}`,
+      )
     }
   }
   if (limits.maxStackBytes > MAX_STACK_SIZE) {
