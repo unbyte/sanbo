@@ -1,6 +1,6 @@
 {
   "name": "callpod",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "Run JavaScript and TypeScript functions in isolated QuickJS VMs from Node.js.",
   "type": "module",
   "main": "src/index.ts",
